@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0
+
+- **Container-agnostic packet decoder, `ogg_nrp` bridge and Floor 0.** Added
+  `VorbisPacketDecoder` for decoding raw Vorbis identification, comment, setup and audio
+  packets from external demuxers (such as `.ogv`, Matroska/WebM or game archives), optional
+  `ogg` feature helpers (`VorbisHeaderUnpacker`, `decode_ogg_packet`) backed by `ogg_nrp` 0.2,
+  and Vorbis I Floor Type 0 (Bark-scale LSP) decoding, plus `is_eof`, `vendor_str`,
+  `comment_tags` and `Debug` implementations.
+
+- **Hardened against hostile headers and chained/multiplexed streams.** Guarded codebook
+  multiplicands, residue classifications and whole-file sample buffers with checked
+  arithmetic, a setup memory budget and `try_reserve_exact`; fixed push-decoder page-scan
+  overflow and 0-byte mid-page segment framing; rewound cleanly on failed
+  `peek_decode_initial` seeks; and filtered EOS and foreign serial pages in
+  chained/multiplexed streams.
+
+- **Flatter allocations and stricter lints.** Flattened per-channel sample, window, floor and
+  residue arrays into contiguous allocations, eliminated per-frame `Vorbis` struct moves in
+  `VorbisPush`, and updated to Rust 2024 (`rust-version = "1.100"`) with `clippy::pedantic`
+  enforced across all targets.
+
+- Output on valid Vorbis streams is unchanged, matching `stb_vorbis` 1.22 to the bit.
+
 ## 0.1.2
 
 - Added reading from a file on disk, which completes the port of stb_vorbis's API:
