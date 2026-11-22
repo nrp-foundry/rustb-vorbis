@@ -1,0 +1,39 @@
+# Checks every push and pull request, with the Rust of rust-toolchain.toml: formatting, clippy,
+# documentation, and the tests (both debug with overflow checks and release, with and without
+# optional features), including the golden tests against stb_vorbis.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # The version in rust-toolchain.toml.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy (all features)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Documentation
+        run: cargo doc --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Tests (debug / overflow-checked)
+        run: cargo test
+      - name: Tests (debug / all features)
+        run: cargo test --all-features
+      - name: Tests (release)
+        run: cargo test --release --all-features
