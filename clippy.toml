@@ -1,0 +1,3 @@
+# Proper names and acronyms that clippy's doc_markdown lint would otherwise take for code to
+# put in backticks; ".." keeps clippy's own list.
+doc-valid-idents = ["Bark", "GitHub", "IMDCT", "LSP", "MDCT", "MinGW", "Ogg", "OggS", "Theora", "Vorbis", "Xiph", ".."]
