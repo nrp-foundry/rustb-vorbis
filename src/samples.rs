@@ -1,5 +1,7 @@
-//! Turning the decoder's float channels into 16-bit samples, with stb_vorbis's down-mix to
+//! Turning the decoder's float channels into 16-bit samples, with `stb_vorbis`'s down-mix to
 //! one or two channels.
+
+use crate::decode::ChannelBuffers;
 
 const PLAYBACK_MONO: i8 = 1;
 const PLAYBACK_LEFT: i8 = 2;
@@ -10,11 +12,19 @@ const C: i8 = PLAYBACK_LEFT | PLAYBACK_RIGHT | PLAYBACK_MONO;
 const R: i8 = PLAYBACK_RIGHT | PLAYBACK_MONO;
 
 /// Where each channel of a 1 to 6 channel stream plays.
-const CHANNEL_POSITION: [[i8; 6]; 7] = [[0, 0, 0, 0, 0, 0], [C, 0, 0, 0, 0, 0], [L, R, 0, 0, 0, 0], [L, C, R, 0, 0, 0], [L, R, L, R, 0, 0], [L, C, R, L, R, 0], [L, C, R, L, R, C]];
+const CHANNEL_POSITION: [[i8; 6]; 7] = [
+    [0, 0, 0, 0, 0, 0],
+    [C, 0, 0, 0, 0, 0],
+    [L, R, 0, 0, 0, 0],
+    [L, C, R, 0, 0, 0],
+    [L, R, L, R, 0, 0],
+    [L, C, R, L, R, 0],
+    [L, C, R, L, R, C],
+];
 
 const BUFFER_SIZE: usize = 32;
 
-/// stb_vorbis's FAST_SCALED_FLOAT_TO_INT with 15 bits: a float as a 16-bit sample, rounded by
+/// `stb_vorbis`'s `FAST_SCALED_FLOAT_TO_INT` with 15 bits: a float as a 16-bit sample, rounded by
 /// adding a magic number and reading the float's bits.
 #[inline]
 pub(crate) fn float_to_i16(x: f32) -> i16 {
@@ -33,7 +43,14 @@ fn copy_samples(dest: &mut [i16], src: &[f32]) {
 }
 
 /// One output channel as the sum of the stream's channels that play there.
-fn compute_samples(mask: i8, output: &mut [i16], num_c: usize, data: &[Vec<f32>], d_offset: usize, len: usize) {
+fn compute_samples(
+    mask: i8,
+    output: &mut [i16],
+    num_c: usize,
+    data: &ChannelBuffers,
+    d_offset: usize,
+    len: usize,
+) {
     let mut buffer = [0.0f32; BUFFER_SIZE];
     let mut n = BUFFER_SIZE;
     let mut o = 0usize;
@@ -44,7 +61,8 @@ fn compute_samples(mask: i8, output: &mut [i16], num_c: usize, data: &[Vec<f32>]
         }
         for j in 0..num_c {
             if CHANNEL_POSITION[num_c][j] & mask != 0 {
-                for (sum, &sample) in buffer[..n].iter_mut().zip(&data[j][d_offset + o..][..n]) {
+                let chan = &data.channel_slice(j)[d_offset + o..][..n];
+                for (sum, &sample) in buffer[..n].iter_mut().zip(chan) {
                     *sum += sample;
                 }
             }
@@ -55,7 +73,13 @@ fn compute_samples(mask: i8, output: &mut [i16], num_c: usize, data: &[Vec<f32>]
 }
 
 /// Stereo, interleaved, from a stream of up to six channels.
-fn compute_stereo_samples(output: &mut [i16], num_c: usize, data: &[Vec<f32>], d_offset: usize, len: usize) {
+fn compute_stereo_samples(
+    output: &mut [i16],
+    num_c: usize,
+    data: &ChannelBuffers,
+    d_offset: usize,
+    len: usize,
+) {
     let mut buffer = [0.0f32; BUFFER_SIZE];
     let mut n = BUFFER_SIZE >> 1;
     // o is the offset in the source data
@@ -72,7 +96,9 @@ fn compute_stereo_samples(output: &mut [i16], num_c: usize, data: &[Vec<f32>], d
             if m == 0 {
                 continue;
             }
-            for (pair, &sample) in buffer.chunks_exact_mut(2).zip(&data[j][d_offset + o..][..n]) {
+            let chan = &data.channel_slice(j)[d_offset + o..][..n];
+            let (pairs, _) = buffer.as_chunks_mut::<2>();
+            for (pair, &sample) in pairs.iter_mut().zip(chan) {
                 if m & PLAYBACK_LEFT != 0 {
                     pair[0] += sample;
                 }
@@ -87,17 +113,35 @@ fn compute_stereo_samples(output: &mut [i16], num_c: usize, data: &[Vec<f32>], d
 }
 
 /// `samples` samples of each of `buffers`, from `b_offset` on, out of `data` from `d_offset`.
-pub(crate) fn convert_samples_short(buffers: &mut [&mut [i16]], b_offset: usize, data_c: usize, data: &[Vec<f32>], d_offset: usize, samples: usize) {
+pub(crate) fn convert_samples_short(
+    buffers: &mut [&mut [i16]],
+    b_offset: usize,
+    data_c: usize,
+    data: &ChannelBuffers,
+    d_offset: usize,
+    samples: usize,
+) {
     let buf_c = buffers.len();
     if buf_c != data_c && buf_c <= 2 && data_c <= 6 {
-        const CHANNEL_SELECTOR: [[i8; 2]; 3] = [[0, 0], [PLAYBACK_MONO, 0], [PLAYBACK_LEFT, PLAYBACK_RIGHT]];
-        for i in 0..buf_c {
-            compute_samples(CHANNEL_SELECTOR[buf_c][i], &mut buffers[i][b_offset..], data_c, data, d_offset, samples);
+        const CHANNEL_SELECTOR: [[i8; 2]; 3] =
+            [[0, 0], [PLAYBACK_MONO, 0], [PLAYBACK_LEFT, PLAYBACK_RIGHT]];
+        for (i, out_buf) in buffers.iter_mut().enumerate() {
+            compute_samples(
+                CHANNEL_SELECTOR[buf_c][i],
+                &mut out_buf[b_offset..],
+                data_c,
+                data,
+                d_offset,
+                samples,
+            );
         }
     } else {
         let limit = buf_c.min(data_c);
-        for i in 0..limit {
-            copy_samples(&mut buffers[i][b_offset..b_offset + samples], &data[i][d_offset..d_offset + samples]);
+        for (i, out_buf) in buffers.iter_mut().enumerate().take(limit) {
+            copy_samples(
+                &mut out_buf[b_offset..b_offset + samples],
+                &data.channel_slice(i)[d_offset..d_offset + samples],
+            );
         }
         for buffer in buffers.iter_mut().skip(limit) {
             buffer[b_offset..b_offset + samples].fill(0);
@@ -106,7 +150,14 @@ pub(crate) fn convert_samples_short(buffers: &mut [&mut [i16]], b_offset: usize,
 }
 
 /// `len` samples for `buf_c` interleaved channels into `buffer`.
-pub(crate) fn convert_channels_short_interleaved(buf_c: usize, buffer: &mut [i16], data_c: usize, data: &[Vec<f32>], d_offset: usize, len: usize) {
+pub(crate) fn convert_channels_short_interleaved(
+    buf_c: usize,
+    buffer: &mut [i16],
+    data_c: usize,
+    data: &ChannelBuffers,
+    d_offset: usize,
+    len: usize,
+) {
     if buf_c == 1 && data_c != 1 && data_c <= 6 {
         // (stb_vorbis asserts that this is stereo, and without the assert writes two channels
         // into a buffer for one. One channel is mixed the way its other functions do it.)
@@ -119,24 +170,26 @@ pub(crate) fn convert_channels_short_interleaved(buf_c: usize, buffer: &mut [i16
     } else {
         let limit = buf_c.min(data_c);
         let buffer = &mut buffer[..len * buf_c];
-        match (buf_c, &data[..limit]) {
+        match (buf_c, limit) {
             // One channel and two, which is nearly all sound, each as one run over the samples.
-            (1, [only]) => copy_samples(buffer, &only[d_offset..d_offset + len]),
-            (2, [left, right]) => {
-                let (left, right) = (&left[d_offset..d_offset + len], &right[d_offset..d_offset + len]);
-                for (pair, (&left, &right)) in buffer.chunks_exact_mut(2).zip(left.iter().zip(right)) {
-                    pair[0] = float_to_i16(left);
-                    pair[1] = float_to_i16(right);
+            (1, 1) => copy_samples(buffer, &data.channel_slice(0)[d_offset..d_offset + len]),
+            (2, 2) => {
+                let left = &data.channel_slice(0)[d_offset..d_offset + len];
+                let right = &data.channel_slice(1)[d_offset..d_offset + len];
+                let (pairs, _) = buffer.as_chunks_mut::<2>();
+                for (pair, (&l, &r)) in pairs.iter_mut().zip(left.iter().zip(right)) {
+                    pair[0] = float_to_i16(l);
+                    pair[1] = float_to_i16(r);
                 }
             }
-            (_, channels) => {
+            _ => {
                 if buf_c == 0 {
                     return;
                 }
                 for (j, frame) in buffer.chunks_exact_mut(buf_c).enumerate() {
                     let (decoded, silent) = frame.split_at_mut(limit);
-                    for (out, channel) in decoded.iter_mut().zip(channels) {
-                        *out = float_to_i16(channel[d_offset + j]);
+                    for (c, out) in decoded.iter_mut().enumerate() {
+                        *out = float_to_i16(data.channel_slice(c)[d_offset + j]);
                     }
                     silent.fill(0);
                 }
@@ -164,7 +217,10 @@ mod tests {
     #[test]
     fn down_mixing() {
         // Three channels (left, centre, right) to stereo: the centre goes to both sides.
-        let data = vec![vec![0.25f32; 40], vec![0.125; 40], vec![-0.25; 40]];
+        let mut data = ChannelBuffers::new(3, 40);
+        data.channel_mut(0).fill(0.25);
+        data.channel_mut(1).fill(0.125);
+        data.channel_mut(2).fill(-0.25);
         let mut stereo = [0i16; 80];
         convert_channels_short_interleaved(2, &mut stereo, 3, &data, 0, 40);
         assert!(stereo.chunks(2).all(|pair| pair == [12288, -4096]));

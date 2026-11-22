@@ -12,12 +12,16 @@ Rust, with nothing else to install.
 - **Bit-identical output.** The port follows stb_vorbis function by function and keeps its
   floating-point operations in the same order, so the samples you get are the same ones the C
   library produces, both as floats and as 16-bit integers.
-- **No dependencies.** The crate uses only the Rust standard library.
+- **No mandatory dependencies.** By default the crate uses only the Rust standard library. An
+  optional `ogg` feature adds [`ogg_nrp`](https://crates.io/crates/ogg_nrp) helpers
+  (`VorbisHeaderUnpacker` and `VorbisPacketDecoder::decode_ogg_packet`) for multiplexed `.ogv`
+  audio/video playback alongside `theora_nrp`.
 - **No `unsafe` code.** The crate is built with `#![forbid(unsafe_code)]`, so a damaged or
   hostile file cannot make it read or write outside its buffers.
-- **All of stb_vorbis's interfaces.** Decode a file held in memory, or one on disk that is read
-  as it is needed, both with seeking. Or feed the decoder a stream piece by piece as the bytes
-  arrive.
+- **All of stb_vorbis's interfaces, plus raw packet & Floor 0 decoding.** Decode a file held in
+  memory, one on disk that is read as it is needed (both with seeking), a stream arriving piece by
+  piece, or raw container-demuxed Vorbis packets (`VorbisPacketDecoder`). Both Floor 1 and legacy
+  Floor 0 (Bark-scale LSP) Vorbis I streams are supported.
 - **Fast.** On the same machine it decodes in less time than stb_vorbis built by gcc or clang
   with full optimisation, roughly a tenth to a quarter less, and the output is still the same
   to the bit. See [Speed](#speed).
@@ -371,10 +375,10 @@ cargo run --release --example bench -- 2 <file.ogg>...
 
 ## Limitations
 
-- **Inherited from stb_vorbis.** The port shares the original's limits: floor type 0 (found
-  only in very old files, from before 2004) is not supported, only the first logical stream
-  in a file is decoded, and page checksums are checked when seeking but not during normal
-  decoding.
+- **Inherited from stb_vorbis.** Only the first logical Vorbis stream in an Ogg file is decoded by
+  `Vorbis` / `VorbisPush` (chained streams stop cleanly at EOS, and non-matching multiplexed serial
+  pages are skipped; for full multi-stream demuxing use `VorbisPacketDecoder` with `ogg_nrp`), and
+  page checksums are checked when seeking or resyncing but not during normal pull/push decoding.
 - **A quirk of reading from disk.** stb_vorbis reads an Ogg page that holds nothing (no
   segments) when the file is in memory, but takes it for the end of the file when it reads
   from disk. The port does the same in both cases. Encoders do not normally write such

@@ -3,5 +3,14 @@
 version = 4
 
 [[package]]
+name = "ogg_nrp"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0290dbcd52b9a5c181daa5e701592843be9b147dcb813a1af606b5cc5da59d6e"
+
+[[package]]
 name = "rustb-vorbis"
 version = "0.1.2"
+dependencies = [
+ "ogg_nrp",
+]

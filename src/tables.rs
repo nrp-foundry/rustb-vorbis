@@ -1,7 +1,7 @@
-//! stb_vorbis's inverse_db_table: the floor curve's 256 levels as amplitudes.
+//! `stb_vorbis`'s `inverse_db_table`: the floor curve's 256 levels as amplitudes.
 
 // (The digits are stb_vorbis's.)
-#![allow(clippy::excessive_precision)]
+#![allow(clippy::excessive_precision, clippy::unreadable_literal)]
 
 #[rustfmt::skip]
 pub(crate) const INVERSE_DB_TABLE: [f32; 256] = [

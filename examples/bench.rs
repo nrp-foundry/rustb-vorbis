@@ -1,4 +1,4 @@
-//! Times the decoder the way `compare/bench.c` times stb_vorbis: each file is opened and
+//! Times the decoder the way `compare/bench.c` times `stb_vorbis`: each file is opened and
 //! decoded to the end `repeats` times, as interleaved 16-bit samples and frame by frame as
 //! floats from memory, and as interleaved 16-bit samples read from disk as they are needed.
 //!
@@ -14,11 +14,15 @@ fn main() {
     let mut samples = 0u64;
 
     for path in args {
-        let Ok(data) = std::fs::read(&path) else { continue };
+        let Ok(data) = std::fs::read(&path) else {
+            continue;
+        };
 
         let start = Instant::now();
         for repeat in 0..repeats {
-            let Ok(mut vorbis) = Vorbis::open(&data) else { break };
+            let Ok(mut vorbis) = Vorbis::open(&data) else {
+                break;
+            };
             let info = vorbis.info();
             let mut buffer = vec![0i16; 4096 * info.channels];
             loop {
@@ -36,7 +40,9 @@ fn main() {
 
         let start = Instant::now();
         for _ in 0..repeats {
-            let Ok(mut vorbis) = Vorbis::open(&data) else { break };
+            let Ok(mut vorbis) = Vorbis::open(&data) else {
+                break;
+            };
             let mut empty = 0;
             while empty < 4 {
                 let n = vorbis.get_frame_float();
@@ -52,7 +58,9 @@ fn main() {
 
         let start = Instant::now();
         for _ in 0..repeats {
-            let Ok(mut vorbis) = Vorbis::open_filename(&path) else { break };
+            let Ok(mut vorbis) = Vorbis::open_filename(&path) else {
+                break;
+            };
             let info = vorbis.info();
             let mut buffer = vec![0i16; 4096 * info.channels];
             loop {
@@ -66,7 +74,16 @@ fn main() {
         disk += start.elapsed().as_secs_f64();
     }
     println!("{seconds:.1} seconds of sound, {repeats} times each way ({samples} samples)");
-    println!("16-bit samples: {shorts:.3} s ({:.0} times as fast as it plays)", seconds * repeats as f64 / shorts);
-    println!("float frames:   {floats:.3} s ({:.0} times as fast as it plays)", seconds * repeats as f64 / floats);
-    println!("16-bit, on disk: {disk:.3} s ({:.0} times as fast as it plays)", seconds * repeats as f64 / disk);
+    println!(
+        "16-bit samples: {shorts:.3} s ({:.0} times as fast as it plays)",
+        seconds * repeats as f64 / shorts
+    );
+    println!(
+        "float frames:   {floats:.3} s ({:.0} times as fast as it plays)",
+        seconds * repeats as f64 / floats
+    );
+    println!(
+        "16-bit, on disk: {disk:.3} s ({:.0} times as fast as it plays)",
+        seconds * repeats as f64 / disk
+    );
 }

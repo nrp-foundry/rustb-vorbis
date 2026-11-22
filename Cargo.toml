@@ -1,19 +1,44 @@
 [package]
 name = "rustb-vorbis"
-description = "A pure-Rust Ogg Vorbis decoder, ported from Sean Barrett's stb_vorbis. Bit-identical output, no dependencies and no unsafe code."
+description = "A pure-Rust Ogg Vorbis decoder, ported from Sean Barrett's stb_vorbis. Bit-identical output, Floor 0 and packet-level decoding, optional ogg_nrp bridge, and no unsafe code."
 version = "0.1.2"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 license = "MIT OR Unlicense"
 repository = "https://github.com/OctoKeights/rustb-vorbis"
 readme = "README.md"
-# The tests and their sounds stay in the repository, out of the published package.
-exclude = ["tests/"]
+# The tests, comparison harness and repo configs stay in the repository, out of the published package.
+exclude = ["tests/", "compare/", ".github/", "clippy.toml", "rust-toolchain.toml"]
 keywords = ["vorbis", "ogg", "audio", "decoder", "stb"]
 categories = ["multimedia::audio", "multimedia::encoding"]
 
+[features]
+ogg = ["dep:ogg_nrp"]
+
 [dependencies]
+ogg_nrp = { version = "0.2.0", optional = true }
 
 # The tests decode a good deal of sound: optimised (with overflow checks and debug assertions
 # still on), they take seconds where they would take minutes.
 [profile.test]
 opt-level = 2
+
+[lints.rust]
+# No unsafe code in the library, its tests or examples.
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Integer and float conversions that narrow or reinterpret are the codec's arithmetic, as they
+# are in the original's C; each is deliberate, so these four are not flagged.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# The inner loops are stb_vorbis's macros and hot helpers, inlined as they are there.
+inline_always = "allow"
+# stb_vorbis's longest functions are kept whole, as the examples' runs of the comparison are.
+too_many_lines = "allow"
+# Flags clear pairs of names such as the floors' lowroom and highroom.
+similar_names = "allow"
