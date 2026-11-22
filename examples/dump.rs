@@ -1,13 +1,15 @@
 //! Prints what the decoder makes of Ogg Vorbis files, through every function it has, in the
-//! same form as `compare/dump.c` does with stb_vorbis: `compare/compare.sh` runs both and
+//! same form as `compare/dump.c` does with `stb_vorbis`: `compare/compare.sh` runs both and
 //! compares them.
 //!
 //!   cargo run --release --example dump -- [--float-pi | --float-pi-cpp] <file.ogg>...
 //!
-//! `--float-pi`: as stb_vorbis built without the C library's M_PI; `--float-pi-cpp`: and as
+//! `--float-pi`: as `stb_vorbis` built without the C library's `M_PI`; `--float-pi-cpp`: and as
 //! C++ (see `Pi`).
 
-use rustb_vorbis::{decode_filename_with_pi, decode_memory_with_pi, Pi, Vorbis, VorbisError, VorbisPush};
+use rustb_vorbis::{
+    Pi, Vorbis, VorbisError, VorbisPush, decode_filename_with_pi, decode_memory_with_pi,
+};
 use std::io::Write;
 
 /// FNV-1a, 64 bits.
@@ -15,12 +17,12 @@ struct Hash(u64);
 
 impl Hash {
     fn new() -> Hash {
-        Hash(14695981039346656037)
+        Hash(14_695_981_039_346_656_037)
     }
     fn bytes(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.0 ^= u64::from(byte);
-            self.0 = self.0.wrapping_mul(1099511628211);
+            self.0 = self.0.wrapping_mul(1_099_511_628_211);
         }
     }
     fn u32(&mut self, value: u32) {
@@ -39,7 +41,7 @@ impl Hash {
 }
 
 fn error_code(vorbis: &mut Vorbis) -> i32 {
-    vorbis.take_error().map_or(0, |error| error.code())
+    vorbis.take_error().map_or(0, VorbisError::code)
 }
 
 fn sample_offset(vorbis: &Vorbis) -> i32 {
@@ -48,7 +50,12 @@ fn sample_offset(vorbis: &Vorbis) -> i32 {
 
 /// Where the decoder is and the error it holds, which this clears.
 fn state(vorbis: &mut Vorbis) -> String {
-    format!("at {} {} error {}", sample_offset(vorbis), vorbis.file_offset(), error_code(vorbis))
+    format!(
+        "at {} {} error {}",
+        sample_offset(vorbis),
+        vorbis.file_offset(),
+        error_code(vorbis)
+    )
 }
 
 /// Interleaved 16-bit samples for `channels` channels, `chunk` at a time, to the end.
@@ -73,7 +80,7 @@ fn short_planar(vorbis: &mut Vorbis, channels: usize, chunk: usize) -> String {
     let mut hash = Hash::new();
     let mut total = 0usize;
     loop {
-        let mut slices: Vec<&mut [i16]> = buffers.iter_mut().map(|buffer| buffer.as_mut_slice()).collect();
+        let mut slices: Vec<&mut [i16]> = buffers.iter_mut().map(Vec::as_mut_slice).collect();
         let n = vorbis.get_samples_short(&mut slices);
         if n == 0 {
             break;
@@ -106,7 +113,7 @@ fn float_planar(vorbis: &mut Vorbis, channels: usize, chunk: usize) -> String {
     let mut hash = Hash::new();
     let mut total = 0usize;
     loop {
-        let mut slices: Vec<&mut [f32]> = buffers.iter_mut().map(|buffer| buffer.as_mut_slice()).collect();
+        let mut slices: Vec<&mut [f32]> = buffers.iter_mut().map(Vec::as_mut_slice).collect();
         let n = vorbis.get_samples_float(&mut slices);
         if n == 0 {
             break;
@@ -165,7 +172,7 @@ fn frames_short_planar(vorbis: &mut Vorbis, channels: usize, room: usize) -> Str
     let mut hash = Hash::new();
     let (mut frames, mut total) = (0usize, 0usize);
     loop {
-        let mut slices: Vec<&mut [i16]> = buffers.iter_mut().map(|buffer| buffer.as_mut_slice()).collect();
+        let mut slices: Vec<&mut [i16]> = buffers.iter_mut().map(Vec::as_mut_slice).collect();
         let n = vorbis.get_frame_short(&mut slices);
         if n == 0 {
             break;
@@ -200,7 +207,11 @@ fn push(data: &[u8], chunk: usize, pi: Pi, out: &mut Vec<u8>) {
         }
     };
     let info = vorbis.info();
-    let _ = writeln!(out, "push {chunk} open {used} {} {} {}", info.channels, info.sample_rate, info.max_frame_size);
+    let _ = writeln!(
+        out,
+        "push {chunk} open {used} {} {} {}",
+        info.channels, info.sample_rate, info.max_frame_size
+    );
 
     let mut hash = Hash::new();
     let mut pos = used;
@@ -210,7 +221,7 @@ fn push(data: &[u8], chunk: usize, pi: Pi, out: &mut Vec<u8>) {
         steps += 1;
         hash.u32(step.bytes_used as u32);
         hash.u32(step.samples as u32);
-        hash.u32(vorbis.take_error().map_or(0, |error| error.code()) as u32);
+        hash.u32(vorbis.take_error().map_or(0, VorbisError::code) as u32);
         hash.u32(push_offset(&vorbis) as u32);
         if step.bytes_used == 0 {
             if avail == size {
@@ -231,7 +242,12 @@ fn push(data: &[u8], chunk: usize, pi: Pi, out: &mut Vec<u8>) {
             total += step.samples;
         }
     }
-    let _ = writeln!(out, "push {chunk} frames {steps} {frames} {total} {:016x} at {pos} {}", hash.0, push_offset(&vorbis));
+    let _ = writeln!(
+        out,
+        "push {chunk} frames {steps} {frames} {total} {:016x} at {pos} {}",
+        hash.0,
+        push_offset(&vorbis)
+    );
 
     for place in [0, size / 3, size / 2 + 17, size / 8 * 7] {
         let (mut found, mut good) = (-2i32, 0);
@@ -245,7 +261,7 @@ fn push(data: &[u8], chunk: usize, pi: Pi, out: &mut Vec<u8>) {
             steps += 1;
             hash.u32(step.bytes_used as u32);
             hash.u32(step.samples as u32);
-            hash.u32(vorbis.take_error().map_or(0, |error| error.code()) as u32);
+            hash.u32(vorbis.take_error().map_or(0, VorbisError::code) as u32);
             if found == -2 && push_offset(&vorbis) != -1 {
                 found = push_offset(&vorbis);
             }
@@ -267,7 +283,12 @@ fn push(data: &[u8], chunk: usize, pi: Pi, out: &mut Vec<u8>) {
                 good += 1;
             }
         }
-        let _ = writeln!(out, "push {chunk} flush {place} {steps} {good} {found} {:016x} at {pos} {}", hash.0, push_offset(&vorbis));
+        let _ = writeln!(
+            out,
+            "push {chunk} flush {place} {steps} {good} {found} {:016x} at {pos} {}",
+            hash.0,
+            push_offset(&vorbis)
+        );
     }
 }
 
@@ -283,22 +304,61 @@ fn disk(opened: Result<Vorbis, VorbisError>, label: &str, out: &mut Vec<u8>) {
     };
     let info = vorbis.info();
     let channels = info.channels;
-    let _ = writeln!(out, "{label} info {} {} {} {}", info.channels, info.sample_rate, info.max_frame_size, state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "{label} info {} {} {} {}",
+        info.channels,
+        info.sample_rate,
+        info.max_frame_size,
+        state(&mut vorbis)
+    );
     let length = vorbis.stream_length_in_samples();
-    let _ = writeln!(out, "{label} length {} {:08x} {}", length, vorbis.stream_length_in_seconds().to_bits(), state(&mut vorbis));
-    let _ = writeln!(out, "{label} short {} {}", short_interleaved(&mut vorbis, channels, 4096), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "{label} length {} {:08x} {}",
+        length,
+        vorbis.stream_length_in_seconds().to_bits(),
+        state(&mut vorbis)
+    );
+    let _ = writeln!(
+        out,
+        "{label} short {} {}",
+        short_interleaved(&mut vorbis, channels, 4096),
+        state(&mut vorbis)
+    );
 
-    for target in [length / 2, 0, length, length / 7 * 5, length.wrapping_add(1)] {
-        let ok = vorbis.seek(target).is_ok() as u8;
+    for target in [
+        length / 2,
+        0,
+        length,
+        length / 7 * 5,
+        length.wrapping_add(1),
+    ] {
+        let ok = u8::from(vorbis.seek(target).is_ok());
         let at = state(&mut vorbis);
         let mut buffer = vec![0i16; 300 * channels];
         let n = vorbis.get_samples_short_interleaved(channels, &mut buffer);
         let mut hash = Hash::new();
         hash.shorts(&buffer[..n * channels]);
-        let _ = writeln!(out, "{label} seek {target} {ok} {at} {n} {:016x} {}", hash.0, state(&mut vorbis));
+        let _ = writeln!(
+            out,
+            "{label} seek {target} {ok} {at} {n} {:016x} {}",
+            hash.0,
+            state(&mut vorbis)
+        );
     }
-    let _ = writeln!(out, "{label} start {} {}", vorbis.seek_start().is_ok() as u8, state(&mut vorbis));
-    let _ = writeln!(out, "{label} frames {} {}", frames_float(&mut vorbis, channels), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "{label} start {} {}",
+        u8::from(vorbis.seek_start().is_ok()),
+        state(&mut vorbis)
+    );
+    let _ = writeln!(
+        out,
+        "{label} frames {} {}",
+        frames_float(&mut vorbis, channels),
+        state(&mut vorbis)
+    );
 }
 
 /// The functions for a file on disk: by its name; from a place inside a larger file; and as a
@@ -310,7 +370,14 @@ fn disk_all(path: &str, data: &[u8], pi: Pi, out: &mut Vec<u8>) {
         Ok((channels, sample_rate, samples)) => {
             let mut hash = Hash::new();
             hash.shorts(&samples);
-            let _ = writeln!(out, "disk whole {} {} {} {:016x}", channels, sample_rate, samples.len() / channels.max(1), hash.0);
+            let _ = writeln!(
+                out,
+                "disk whole {} {} {} {:016x}",
+                channels,
+                sample_rate,
+                samples.len() / channels.max(1),
+                hash.0
+            );
         }
         Err(_) => {
             let _ = writeln!(out, "disk whole error");
@@ -319,24 +386,31 @@ fn disk_all(path: &str, data: &[u8], pi: Pi, out: &mut Vec<u8>) {
 
     // (Bytes that are not Ogg, with what an Ogg page starts with here and there. dump.c writes
     // the same to a temporary file; something in memory that reads like a file does here.)
-    let mut inside: Vec<u8> = (0..1234usize).map(|i| if i % 5 == 0 { 0x4f } else { (i * 7) as u8 }).collect();
+    let mut inside: Vec<u8> = (0..1234usize)
+        .map(|i| if i % 5 == 0 { 0x4f } else { (i * 7) as u8 })
+        .collect();
     inside.extend_from_slice(data);
     let mut file = std::io::Cursor::new(inside);
     file.set_position(1234);
     disk(Vorbis::open_file_with_pi(&mut file, pi), "inside", out);
     file.set_position(1234);
-    disk(Vorbis::open_file_section_with_pi(&mut file, (data.len() / 2) as u32, pi), "half", out);
+    disk(
+        Vorbis::open_file_section_with_pi(&mut file, (data.len() / 2) as u32, pi),
+        "half",
+        out,
+    );
 }
 
 /// Everything about one file, as text.
 pub fn dump(path: &str, pi: Pi, out: &mut Vec<u8>) {
-    let _ = writeln!(out, "file {}", path.rsplit(['/', '\\']).next().unwrap_or(path));
-    let data = match std::fs::read(path) {
-        Ok(data) => data,
-        Err(_) => {
-            let _ = writeln!(out, "unreadable");
-            return;
-        }
+    let _ = writeln!(
+        out,
+        "file {}",
+        path.rsplit(['/', '\\']).next().unwrap_or(path)
+    );
+    let Ok(data) = std::fs::read(path) else {
+        let _ = writeln!(out, "unreadable");
+        return;
     };
     let mut vorbis = match Vorbis::open_with_pi(&data, pi) {
         Ok(vorbis) => vorbis,
@@ -347,10 +421,18 @@ pub fn dump(path: &str, pi: Pi, out: &mut Vec<u8>) {
     };
     let info = vorbis.info();
     let channels = info.channels;
-    let _ = writeln!(out, "info {} {} {}", info.channels, info.sample_rate, info.max_frame_size);
+    let _ = writeln!(
+        out,
+        "info {} {} {}",
+        info.channels, info.sample_rate, info.max_frame_size
+    );
 
     // (stb_vorbis gives the comments as C strings: up to their first zero byte.)
-    let c_string = |text: &'_ [u8]| text.iter().position(|&byte| byte == 0).unwrap_or(text.len());
+    let c_string = |text: &'_ [u8]| {
+        text.iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(text.len())
+    };
     let mut hash = Hash::new();
     let vendor = &vorbis.vendor()[..c_string(vorbis.vendor())];
     hash.bytes(vendor);
@@ -359,62 +441,170 @@ pub fn dump(path: &str, pi: Pi, out: &mut Vec<u8>) {
         hash.u32(comment.len() as u32);
         hash.bytes(comment);
     }
-    let _ = writeln!(out, "comments {} {} {:016x}", vendor.len(), vorbis.comments().len(), hash.0);
+    let _ = writeln!(
+        out,
+        "comments {} {} {:016x}",
+        vendor.len(),
+        vorbis.comments().len(),
+        hash.0
+    );
     let _ = writeln!(out, "opened {}", state(&mut vorbis));
 
     let length = vorbis.stream_length_in_samples();
-    let _ = writeln!(out, "length {} {:08x} {}", length, vorbis.stream_length_in_seconds().to_bits(), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "length {} {:08x} {}",
+        length,
+        vorbis.stream_length_in_seconds().to_bits(),
+        state(&mut vorbis)
+    );
 
-    let _ = writeln!(out, "short {} {}", short_interleaved(&mut vorbis, channels, 4096), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "short {} {}",
+        short_interleaved(&mut vorbis, channels, 4096),
+        state(&mut vorbis)
+    );
 
-    let _ = writeln!(out, "start {} {}", vorbis.seek_start().is_ok() as u8, state(&mut vorbis));
-    let _ = writeln!(out, "frames {} {}", frames_float(&mut vorbis, channels), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "start {} {}",
+        u8::from(vorbis.seek_start().is_ok()),
+        state(&mut vorbis)
+    );
+    let _ = writeln!(
+        out,
+        "frames {} {}",
+        frames_float(&mut vorbis, channels),
+        state(&mut vorbis)
+    );
 
     // (stb_vorbis can't interleave for one channel what has more: dump.c takes the mono mix of
     // its function for separate buffers here.)
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "mono {} {}", short_interleaved(&mut vorbis, 1, 1000), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "mono {} {}",
+        short_interleaved(&mut vorbis, 1, 1000),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "mono planar {} {}", short_planar(&mut vorbis, 1, 777), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "mono planar {} {}",
+        short_planar(&mut vorbis, 1, 777),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "stereo {} {}", short_interleaved(&mut vorbis, 2, 1000), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "stereo {} {}",
+        short_interleaved(&mut vorbis, 2, 1000),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "stereo planar {} {}", short_planar(&mut vorbis, 2, 3001), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "stereo planar {} {}",
+        short_planar(&mut vorbis, 2, 3001),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "three {} {}", short_interleaved(&mut vorbis, 3, 500), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "three {} {}",
+        short_interleaved(&mut vorbis, 3, 500),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "three planar {} {}", short_planar(&mut vorbis, 3, 64), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "three planar {} {}",
+        short_planar(&mut vorbis, 3, 64),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "float one {} {}", float_interleaved(&mut vorbis, 1, 1024), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "float one {} {}",
+        float_interleaved(&mut vorbis, 1, 1024),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "float three {} {}", float_interleaved(&mut vorbis, 3, 333), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "float three {} {}",
+        float_interleaved(&mut vorbis, 3, 333),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "float planar {} {}", float_planar(&mut vorbis, 2, 2048), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "float planar {} {}",
+        float_planar(&mut vorbis, 2, 2048),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "frames short {} {}", frames_short_interleaved(&mut vorbis, channels, 4096 * channels), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "frames short {} {}",
+        frames_short_interleaved(&mut vorbis, channels, 4096 * channels),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "frames short cut {} {}", frames_short_interleaved(&mut vorbis, 2, 300), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "frames short cut {} {}",
+        frames_short_interleaved(&mut vorbis, 2, 300),
+        state(&mut vorbis)
+    );
     vorbis.seek_start().ok();
-    let _ = writeln!(out, "frames planar {} {}", frames_short_planar(&mut vorbis, 2, 100), state(&mut vorbis));
+    let _ = writeln!(
+        out,
+        "frames planar {} {}",
+        frames_short_planar(&mut vorbis, 2, 100),
+        state(&mut vorbis)
+    );
 
-    let targets = [0, 1, length / 3, length / 2, length.wrapping_sub(1), length, length.wrapping_add(1), length / 7 * 5, 12345 % length.wrapping_add(1).max(1), 0];
+    let targets = [
+        0,
+        1,
+        length / 3,
+        length / 2,
+        length.wrapping_sub(1),
+        length,
+        length.wrapping_add(1),
+        length / 7 * 5,
+        12345 % length.wrapping_add(1).max(1),
+        0,
+    ];
     for target in targets {
-        let ok = vorbis.seek(target).is_ok() as u8;
+        let ok = u8::from(vorbis.seek(target).is_ok());
         let at = state(&mut vorbis);
         let mut buffer = vec![0i16; 300 * channels];
         let n = vorbis.get_samples_short_interleaved(channels, &mut buffer);
         let mut hash = Hash::new();
         hash.shorts(&buffer[..n * channels]);
-        let _ = writeln!(out, "seek {target} {ok} {at} {n} {:016x} {}", hash.0, state(&mut vorbis));
+        let _ = writeln!(
+            out,
+            "seek {target} {ok} {at} {n} {:016x} {}",
+            hash.0,
+            state(&mut vorbis)
+        );
 
-        let ok = vorbis.seek_frame(target).is_ok() as u8;
+        let ok = u8::from(vorbis.seek_frame(target).is_ok());
         let at = state(&mut vorbis);
         let n = vorbis.get_frame_float();
         let mut hash = Hash::new();
         for channel in 0..channels {
             hash.floats(vorbis.frame(channel));
         }
-        let _ = writeln!(out, "seek frame {target} {ok} {at} {n} {:016x} {}", hash.0, state(&mut vorbis));
+        let _ = writeln!(
+            out,
+            "seek frame {target} {ok} {at} {n} {:016x} {}",
+            hash.0,
+            state(&mut vorbis)
+        );
     }
     drop(vorbis);
 
@@ -422,7 +612,14 @@ pub fn dump(path: &str, pi: Pi, out: &mut Vec<u8>) {
         Ok((channels, sample_rate, samples)) => {
             let mut hash = Hash::new();
             hash.shorts(&samples);
-            let _ = writeln!(out, "whole {} {} {} {:016x}", channels, sample_rate, samples.len() / channels.max(1), hash.0);
+            let _ = writeln!(
+                out,
+                "whole {} {} {} {:016x}",
+                channels,
+                sample_rate,
+                samples.len() / channels.max(1),
+                hash.0
+            );
         }
         Err(_) => {
             let _ = writeln!(out, "whole error");

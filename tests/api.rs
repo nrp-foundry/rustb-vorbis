@@ -1,6 +1,9 @@
 //! How the decoder behaves, on the sounds in `tests/data` and on broken copies of them.
 
-use rustb_vorbis::{decode_filename, decode_memory, decode_memory_with_pi, Pi, Vorbis, VorbisError, VorbisPush};
+use rustb_vorbis::{
+    Pi, Vorbis, VorbisError, VorbisPush, decode_filename, decode_memory, decode_memory_with_pi,
+};
+use std::io::Seek;
 
 fn sound(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -27,21 +30,42 @@ fn what_the_sounds_are() {
     let data = sound("stereo_48k_q5.ogg");
     let mut vorbis = Vorbis::open(&data).unwrap();
     let info = vorbis.info();
-    assert_eq!((info.channels, info.sample_rate, info.max_frame_size), (2, 48000, 1024));
+    assert_eq!(
+        (info.channels, info.sample_rate, info.max_frame_size),
+        (2, 48000, 1024)
+    );
     assert_eq!(vorbis.stream_length_in_samples(), 48000);
     assert_eq!(vorbis.stream_length_in_seconds(), 1.0);
     assert_eq!(vorbis.sample_offset(), Some(0));
     assert_eq!(vorbis.take_error(), None);
     assert!(vorbis.vendor().starts_with(b"Lavf"));
-    assert!(vorbis.comments().iter().any(|comment| comment.starts_with(b"encoder=")));
+    assert!(
+        vorbis
+            .comments()
+            .iter()
+            .any(|comment| comment.starts_with(b"encoder="))
+    );
 
-    for (name, channels, sample_rate, length) in [("mono_44k_q2.ogg", 1, 44100, 44100), ("six_48k_q3.ogg", 6, 48000, 24000), ("eight_44k_q4.ogg", 8, 44100, 17640), ("mono_tiny.ogg", 1, 44100, 441)] {
+    for (name, channels, sample_rate, length) in [
+        ("mono_44k_q2.ogg", 1, 44100, 44100),
+        ("six_48k_q3.ogg", 6, 48000, 24000),
+        ("eight_44k_q4.ogg", 8, 44100, 17640),
+        ("mono_tiny.ogg", 1, 44100, 441),
+    ] {
         let data = sound(name);
         let (decoded_channels, decoded_rate, samples) = decode_memory(&data).unwrap();
-        assert_eq!((decoded_channels, decoded_rate), (channels, sample_rate), "{name}");
+        assert_eq!(
+            (decoded_channels, decoded_rate),
+            (channels, sample_rate),
+            "{name}"
+        );
         assert_eq!(samples.len(), length * channels, "{name}");
         // The chirp is there: not silence.
-        let loudest = samples.iter().map(|&sample| i32::from(sample).abs()).max().unwrap();
+        let loudest = samples
+            .iter()
+            .map(|&sample| i32::from(sample).abs())
+            .max()
+            .unwrap();
         assert!(loudest > 2000, "{name}: {loudest}");
         assert_eq!(all_samples(&data), (channels, samples), "{name}");
     }
@@ -56,7 +80,10 @@ fn the_ways_of_reading_agree() {
     // Separate buffers.
     let mut vorbis = Vorbis::open(&data).unwrap();
     let (mut left, mut right) = (vec![0i16; 48000 + 10], vec![0i16; 48000 + 10]);
-    assert_eq!(vorbis.get_samples_short(&mut [&mut left, &mut right]), 48000);
+    assert_eq!(
+        vorbis.get_samples_short(&mut [&mut left, &mut right]),
+        48000
+    );
     for i in 0..48000 {
         assert_eq!((left[i], right[i]), (whole[i * 2], whole[i * 2 + 1]));
     }
@@ -77,7 +104,11 @@ fn the_ways_of_reading_agree() {
             for channel in 0..2 {
                 let exact = f64::from(vorbis.frame(channel)[i]) * 32768.0;
                 let sample = f64::from(whole[(at + i) * 2 + channel]);
-                assert!((exact.clamp(-32768.0, 32767.0) - sample).abs() <= 1.0, "sample {} of channel {channel}: {exact} and {sample}", at + i);
+                assert!(
+                    (exact.clamp(-32768.0, 32767.0) - sample).abs() <= 1.0,
+                    "sample {} of channel {channel}: {exact} and {sample}",
+                    at + i
+                );
             }
         }
         at += n;
@@ -91,7 +122,11 @@ fn the_ways_of_reading_agree() {
     let mut floats = vec![1.0f32; 3 * 100];
     assert_eq!(vorbis.get_samples_float_interleaved(3, &mut floats), 100);
     assert!(floats.chunks(3).all(|frame| frame[2] == 0.0));
-    assert!(floats.chunks(3).any(|frame| frame[0] != 0.0 && frame[1] != 0.0));
+    assert!(
+        floats
+            .chunks(3)
+            .any(|frame| frame[0] != 0.0 && frame[1] != 0.0)
+    );
 
     // Nothing asked for, nothing given.
     assert_eq!(vorbis.get_samples_short_interleaved(0, &mut [0i16; 8]), 0);
@@ -112,7 +147,10 @@ fn mixing_down() {
     assert_eq!(vorbis.get_samples_short_interleaved(1, &mut mono), 4800);
     for i in 0..4800 {
         let sum = (f64::from(both[i * 2]) + f64::from(both[i * 2 + 1])) * 32768.0;
-        assert!((sum.clamp(-32768.0, 32767.0) - f64::from(mono[i])).abs() <= 1.0, "sample {i}");
+        assert!(
+            (sum.clamp(-32768.0, 32767.0) - f64::from(mono[i])).abs() <= 1.0,
+            "sample {i}"
+        );
     }
 
     // Two channels from 5.1: something on both sides.
@@ -120,13 +158,20 @@ fn mixing_down() {
     let mut vorbis = Vorbis::open(&data).unwrap();
     let mut stereo = vec![0i16; 2 * 24000];
     assert_eq!(vorbis.get_samples_short_interleaved(2, &mut stereo), 24000);
-    assert!(stereo.chunks(2).any(|frame| frame[0] != 0) && stereo.chunks(2).any(|frame| frame[1] != 0));
+    assert!(
+        stereo.chunks(2).any(|frame| frame[0] != 0) && stereo.chunks(2).any(|frame| frame[1] != 0)
+    );
     assert!(stereo.chunks(2).any(|frame| frame[0] != frame[1]));
 }
 
 #[test]
 fn the_builds_of_stb_vorbis_differ_by_a_sample_at_most() {
-    for name in ["mono_44k_q2.ogg", "stereo_48k_q5.ogg", "six_48k_q3.ogg", "stereo_native.ogg"] {
+    for name in [
+        "mono_44k_q2.ogg",
+        "stereo_48k_q5.ogg",
+        "six_48k_q3.ogg",
+        "stereo_native.ogg",
+    ] {
         let data = sound(name);
         let (_, _, double) = decode_memory_with_pi(&data, Pi::Double).unwrap();
         assert_eq!(decode_memory(&data).unwrap().2, double);
@@ -135,7 +180,10 @@ fn the_builds_of_stb_vorbis_differ_by_a_sample_at_most() {
             let (_, _, other) = decode_memory_with_pi(&data, pi).unwrap();
             assert_eq!(other.len(), double.len());
             for (a, b) in double.iter().zip(&other) {
-                assert!((i32::from(*a) - i32::from(*b)).abs() <= 1, "{name}: {a} and {b}");
+                assert!(
+                    (i32::from(*a) - i32::from(*b)).abs() <= 1,
+                    "{name}: {a} and {b}"
+                );
                 different += usize::from(a != b);
             }
         }
@@ -166,7 +214,10 @@ fn seeking() {
         assert_eq!(n, (whole.len() - from).min(3000), "at {target}");
         assert_eq!(&buffer[..n], &whole[from..from + n], "at {target}");
         // (Forwards and backwards, near and far.)
-        target = (target.wrapping_mul(2_654_435_761).wrapping_add(step * 104_729)) % (length + 1);
+        target = (target
+            .wrapping_mul(2_654_435_761)
+            .wrapping_add(step * 104_729))
+            % (length + 1);
     }
 
     // To a frame: the frame holds the sample.
@@ -246,10 +297,16 @@ fn pushed_floats(data: &[u8], chunk: usize) -> Vec<Vec<f32>> {
 
 #[test]
 fn a_file_in_pieces_gives_the_same_samples() {
-    for name in ["mono_44k_q2.ogg", "stereo_48k_q5.ogg", "six_48k_q3.ogg", "stereo_native.ogg", "mono_tiny.ogg"] {
+    for name in [
+        "mono_44k_q2.ogg",
+        "stereo_48k_q5.ogg",
+        "six_48k_q3.ogg",
+        "stereo_native.ogg",
+        "mono_tiny.ogg",
+    ] {
         let data = sound(name);
         let whole = all_floats(&data);
-        assert!(!whole[0].is_empty());
+        assert!(!whole[0].is_empty(), "{name}");
         for chunk in [data.len(), 4096, 700, 33, 1] {
             if chunk == 1 && data.len() > 8000 {
                 continue; // (a byte at a time, for the small ones)
@@ -257,7 +314,11 @@ fn a_file_in_pieces_gives_the_same_samples() {
             let pushed = pushed_floats(&data, chunk);
             assert_eq!(pushed.len(), whole.len(), "{name} by {chunk}");
             for (channel, (ours, theirs)) in pushed.iter().zip(&whole).enumerate() {
-                let same = ours.len() == theirs.len() && ours.iter().zip(theirs).all(|(a, b)| a.to_bits() == b.to_bits());
+                let same = ours.len() == theirs.len()
+                    && ours
+                        .iter()
+                        .zip(theirs)
+                        .all(|(a, b)| a.to_bits() == b.to_bits());
                 assert!(same, "{name} by {chunk}, channel {channel}");
             }
         }
@@ -269,10 +330,19 @@ fn the_headers_in_pieces() {
     let data = sound("stereo_48k_q5.ogg");
     // Nothing, or not enough: ask again with more.
     assert_eq!(VorbisPush::open(&[]).err(), Some(VorbisError::NeedMoreData));
-    assert_eq!(VorbisPush::open(&data[..58]).err(), Some(VorbisError::NeedMoreData));
-    assert_eq!(VorbisPush::open(&data[..2000]).err(), Some(VorbisError::NeedMoreData));
+    assert_eq!(
+        VorbisPush::open(&data[..58]).err(),
+        Some(VorbisError::NeedMoreData)
+    );
+    assert_eq!(
+        VorbisPush::open(&data[..2000]).err(),
+        Some(VorbisError::NeedMoreData)
+    );
     // Not Ogg at all: no amount will do.
-    assert_eq!(VorbisPush::open(&[0x52u8; 4000]).err(), Some(VorbisError::MissingCapturePattern));
+    assert_eq!(
+        VorbisPush::open(&[0x52u8; 4000]).err(),
+        Some(VorbisError::MissingCapturePattern)
+    );
 
     let (vorbis, used) = VorbisPush::open(&data).unwrap();
     let whole = Vorbis::open(&data).unwrap();
@@ -280,11 +350,14 @@ fn the_headers_in_pieces() {
     assert_eq!(vorbis.vendor(), whole.vendor());
     assert_eq!(vorbis.comments(), whole.comments());
     assert_eq!(vorbis.sample_offset(), None);
-    assert!(vorbis.frame(0).is_empty());
+    assert_eq!(vorbis.frame(0), &[] as &[f32]);
     // The headers end where the first page of sound starts, and that much is enough.
     assert_eq!(&data[used..used + 4], b"OggS");
     assert!(VorbisPush::open(&data[..used]).is_ok());
-    assert_eq!(VorbisPush::open(&data[..used - 1]).err(), Some(VorbisError::NeedMoreData));
+    assert_eq!(
+        VorbisPush::open(&data[..used - 1]).err(),
+        Some(VorbisError::NeedMoreData)
+    );
 }
 
 #[test]
@@ -297,7 +370,7 @@ fn finding_its_place_again() {
     for place in [data.len() / 2, data.len() / 5 + 3, 1000] {
         vorbis.flush();
         assert_eq!(vorbis.sample_offset(), None);
-        assert!(vorbis.frame(0).is_empty());
+        assert_eq!(vorbis.frame(0), &[] as &[f32]);
         let mut pos = place;
         let mut checked = 0;
         while checked < 20 {
@@ -309,7 +382,11 @@ fn finding_its_place_again() {
             if step.samples > 0 {
                 // It knows where it is, and the samples are the ones that belong there.
                 let at = before.expect("a place") as usize;
-                assert_eq!(vorbis.frame(0), &whole[at..at + step.samples], "from {place}, at {at}");
+                assert_eq!(
+                    vorbis.frame(0),
+                    &whole[at..at + step.samples],
+                    "from {place}, at {at}"
+                );
                 checked += 1;
             }
         }
@@ -332,7 +409,10 @@ fn a_file_on_disk_gives_the_same_samples() {
         let mut whole = Vorbis::open(&data).unwrap();
         assert_eq!(on_disk.info(), whole.info());
         assert_eq!(on_disk.comments(), whole.comments());
-        assert_eq!(on_disk.stream_length_in_samples(), whole.stream_length_in_samples());
+        assert_eq!(
+            on_disk.stream_length_in_samples(),
+            whole.stream_length_in_samples()
+        );
         assert_eq!(on_disk.file_offset(), whole.file_offset());
         let length = whole.stream_length_in_samples();
         let channels = whole.info().channels;
@@ -342,12 +422,21 @@ fn a_file_on_disk_gives_the_same_samples() {
             whole.seek(target).unwrap();
             assert_eq!(on_disk.sample_offset(), whole.sample_offset());
             let n = on_disk.get_samples_short_interleaved(channels, &mut ours);
-            assert_eq!(n, whole.get_samples_short_interleaved(channels, &mut theirs));
-            assert_eq!(ours[..n * channels], theirs[..n * channels], "{name} at {target}");
+            assert_eq!(
+                n,
+                whole.get_samples_short_interleaved(channels, &mut theirs)
+            );
+            assert_eq!(
+                ours[..n * channels],
+                theirs[..n * channels],
+                "{name} at {target}"
+            );
             assert_eq!(on_disk.file_offset(), whole.file_offset());
         }
     }
 }
+
+fn sendable<T: Send + Sync>(_: &T) {}
 
 #[test]
 fn files_opened_other_ways() {
@@ -359,10 +448,12 @@ fn files_opened_other_ways() {
     {
         let mut vorbis = Vorbis::open_file(&mut file).unwrap();
         let mut samples = vec![0i16; expected.len() + 16];
-        assert_eq!(vorbis.get_samples_short_interleaved(2, &mut samples) * 2, expected.len());
+        assert_eq!(
+            vorbis.get_samples_short_interleaved(2, &mut samples) * 2,
+            expected.len()
+        );
         assert_eq!(samples[..expected.len()], expected[..]);
     }
-    use std::io::Seek;
     assert!(file.stream_position().unwrap() > 0);
 
     // A stream that starts part of the way into something larger: places in it are counted
@@ -382,13 +473,24 @@ fn files_opened_other_ways() {
     assert_eq!(samples[..], expected[80_000..80_200]);
 
     // No such file; and a file that is something else.
-    assert_eq!(Vorbis::open_filename(path("no_such.ogg")).err(), Some(VorbisError::FileOpenFailure));
-    assert_eq!(decode_filename(path("no_such.ogg")).err(), Some(VorbisError::FileOpenFailure));
-    assert_eq!(Vorbis::open_filename(path("README.md")).err(), Some(VorbisError::MissingCapturePattern));
-    assert_eq!(Vorbis::open_file(std::io::Cursor::new(Vec::new())).err(), Some(VorbisError::MissingCapturePattern));
+    assert_eq!(
+        Vorbis::open_filename(path("no_such.ogg")).err(),
+        Some(VorbisError::FileOpenFailure)
+    );
+    assert_eq!(
+        decode_filename(path("no_such.ogg")).err(),
+        Some(VorbisError::FileOpenFailure)
+    );
+    assert_eq!(
+        Vorbis::open_filename(path("README.md")).err(),
+        Some(VorbisError::MissingCapturePattern)
+    );
+    assert_eq!(
+        Vorbis::open_file(std::io::Cursor::new(Vec::new())).err(),
+        Some(VorbisError::MissingCapturePattern)
+    );
 
     // A decoder can be handed to another thread, whichever way it was opened.
-    fn sendable<T: Send + Sync>(_: &T) {}
     sendable(&vorbis);
     sendable(&whole);
     let on_disk = Vorbis::open_filename(path("mono_tiny.ogg")).unwrap();
@@ -405,8 +507,14 @@ fn files_opened_other_ways() {
 #[test]
 fn what_is_not_a_sound() {
     assert!(Vorbis::open(&[]).is_err());
-    assert_eq!(Vorbis::open(b"RIFF....WAVEfmt ").err(), Some(VorbisError::MissingCapturePattern));
-    assert_eq!(Vorbis::open(&[0x4f, 0x67, 0x67, 0x53]).err(), Some(VorbisError::InvalidFirstPage));
+    assert_eq!(
+        Vorbis::open(b"RIFF....WAVEfmt ").err(),
+        Some(VorbisError::MissingCapturePattern)
+    );
+    assert_eq!(
+        Vorbis::open(&[0x4f, 0x67, 0x67, 0x53]).err(),
+        Some(VorbisError::InvalidFirstPage)
+    );
     assert!(decode_memory(&[0u8; 4096]).is_err());
     assert_eq!(VorbisError::InvalidSetup.code(), 20);
     assert_eq!(VorbisError::SeekFailed.to_string(), "the seek failed");
@@ -422,7 +530,9 @@ fn next(state: &mut u32) -> u32 {
 
 /// Everything the decoder can be asked, on a file that may be anything.
 fn exercise(data: &[u8]) {
-    let Ok(mut vorbis) = Vorbis::open(data) else { return };
+    let Ok(mut vorbis) = Vorbis::open(data) else {
+        return;
+    };
     let info = vorbis.info();
     assert!((1..=rustb_vorbis::MAX_CHANNELS).contains(&info.channels));
     let length = vorbis.stream_length_in_samples();
@@ -463,11 +573,15 @@ fn exercise(data: &[u8]) {
         let mut avail = chunk.min(data.len());
         let opened = loop {
             match VorbisPush::open(&data[..avail]) {
-                Err(VorbisError::NeedMoreData) if avail < data.len() => avail = (avail + chunk).min(data.len()),
+                Err(VorbisError::NeedMoreData) if avail < data.len() => {
+                    avail = (avail + chunk).min(data.len());
+                }
                 other => break other,
             }
         };
-        let Ok((mut vorbis, mut pos)) = opened else { continue };
+        let Ok((mut vorbis, mut pos)) = opened else {
+            continue;
+        };
         let mut steps = 0;
         while steps < 20000 && pos <= avail {
             steps += 1;
@@ -491,7 +605,12 @@ fn exercise(data: &[u8]) {
 
 #[test]
 fn broken_files_are_errors_not_panics() {
-    for name in ["mono_44k_q2.ogg", "stereo_native.ogg", "six_48k_q3.ogg", "mono_tiny.ogg"] {
+    for name in [
+        "mono_44k_q2.ogg",
+        "stereo_native.ogg",
+        "six_48k_q3.ogg",
+        "mono_tiny.ogg",
+    ] {
         let data = sound(name);
         // Cut short anywhere.
         for cut in (0..data.len()).step_by(61) {
@@ -506,9 +625,13 @@ fn broken_files_are_errors_not_panics() {
                 1 => broken.len().min(4000),
                 _ => broken.len(),
             };
-            for _ in 0..1 + next(&mut state) % 4 {
+            for _ in 0..=(next(&mut state) % 4) {
                 let at = next(&mut state) as usize % within;
-                broken[at] = if round % 2 == 0 { next(&mut state) as u8 } else { broken[at] ^ (1 << (next(&mut state) % 8)) };
+                broken[at] = if round % 2 == 0 {
+                    next(&mut state) as u8
+                } else {
+                    broken[at] ^ (1 << (next(&mut state) % 8))
+                };
             }
             exercise(&broken);
         }

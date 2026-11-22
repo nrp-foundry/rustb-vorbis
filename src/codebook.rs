@@ -1,9 +1,11 @@
 //! Codebooks: building the Huffman tables at setup, and decoding with them.
 
-use crate::io::{Io, EOP};
 use crate::VorbisError;
+use crate::decode::ChannelBuffers;
+use crate::io::{EOP, Io};
+use crate::setup::SetupBudget;
 
-/// stb_vorbis's STB_VORBIS_FAST_HUFFMAN_LENGTH: codes up to this many bits are found with one
+/// `stb_vorbis`'s `STB_VORBIS_FAST_HUFFMAN_LENGTH`: codes up to this many bits are found with one
 /// table look-up.
 pub(crate) const FAST_HUFFMAN_LENGTH: u32 = 10;
 pub(crate) const FAST_HUFFMAN_TABLE_SIZE: usize = 1 << FAST_HUFFMAN_LENGTH;
@@ -31,7 +33,7 @@ pub(crate) struct Codebook {
     pub codewords: Option<Vec<u32>>,
     /// For each run of bits a codeword can begin with: -1, or the codeword's position in the
     /// tables with its length above it ([`FAST_LENGTH_SHIFT`]), so that the usual codeword is
-    /// one look in one table. stb_vorbis keeps the position alone and looks the length up.
+    /// one look in one table. `stb_vorbis` keeps the position alone and looks the length up.
     pub fast_huffman: Box<[i32; FAST_HUFFMAN_TABLE_SIZE]>,
     pub sorted_codewords: Option<Vec<u32>>,
     pub sorted_values: Vec<i32>,
@@ -64,17 +66,20 @@ impl Codebook {
         self.codeword_lengths.get(index).copied().unwrap_or(NO_CODE)
     }
 
-    /// The symbol a sorted position stands for; stb_vorbis keeps a -1 before the table so that
+    /// The symbol a sorted position stands for; `stb_vorbis` keeps a -1 before the table so that
     /// "no symbol" stays "no symbol".
     fn sorted_value(&self, index: i32) -> i32 {
         if index < 0 {
             return -1;
         }
-        self.sorted_values.get(index as usize).copied().unwrap_or(-1)
+        self.sorted_values
+            .get(index as usize)
+            .copied()
+            .unwrap_or(-1)
     }
 }
 
-pub(crate) fn bit_reverse(mut n: u32) -> u32 {
+pub(crate) const fn bit_reverse(mut n: u32) -> u32 {
     n = ((n & 0xAAAA_AAAA) >> 1) | ((n & 0x5555_5555) << 1);
     n = ((n & 0xCCCC_CCCC) >> 2) | ((n & 0x3333_3333) << 2);
     n = ((n & 0xF0F0_F0F0) >> 4) | ((n & 0x0F0F_0F0F) << 4);
@@ -82,9 +87,9 @@ pub(crate) fn bit_reverse(mut n: u32) -> u32 {
     (n >> 16) | (n << 16)
 }
 
-/// This is a weird definition of log2() for which log2(1) = 1, log2(2) = 2, log2(4) = 3
-/// as required by the specification. Fast table lookup in stb_vorbis; the same values here.
-pub(crate) fn ilog(n: i32) -> i32 {
+/// This is a weird definition of `log2()` for which `log2(1) = 1`, `log2(2) = 2`, `log2(4) = 3`
+/// as required by the specification. Fast table lookup in `stb_vorbis`; the same values here.
+pub(crate) const fn ilog(n: i32) -> i32 {
     if n < 0 {
         0
     } else {
@@ -92,13 +97,17 @@ pub(crate) fn ilog(n: i32) -> i32 {
     }
 }
 
-/// The spec's float32_unpack: a float stored as 21 bits of mantissa, 10 of exponent and a sign.
+/// The spec's `float32_unpack`: a float stored as 21 bits of mantissa, 10 of exponent and a sign.
 pub(crate) fn float32_unpack(x: u32) -> f32 {
     // from the specification
     let mantissa = x & 0x1f_ffff;
     let sign = x & 0x8000_0000;
     let exp = ((x & 0x7fe0_0000) >> 21) as i32;
-    let res = if sign != 0 { -f64::from(mantissa) } else { f64::from(mantissa) };
+    let res = if sign != 0 {
+        -f64::from(mantissa)
+    } else {
+        f64::from(mantissa)
+    };
     // ldexp((float) res, exp - 788): exp - 788 is -788..=235, so the power of two is a
     // normal double and the product exact.
     let scale = f64::from_bits(((exp - 788 + 1023) as u64) << 52);
@@ -110,32 +119,49 @@ pub(crate) fn float32_unpack(x: u32) -> f32 {
 /// sorted; this makes for a very simple generation algorithm. vorbis allows a huffman table
 /// with non-sorted lengths. This requires a more sophisticated construction, since symbols in
 /// order do not map to huffman codes "in order".
-fn add_entry(c: &mut Codebook, codewords: &mut [u32], huff_code: u32, symbol: usize, count: usize, len: u8, values: &mut [u32]) {
-    if !c.sparse {
-        codewords[symbol] = huff_code;
-    } else {
+fn add_entry(
+    c: &mut Codebook,
+    codewords: &mut [u32],
+    huff_code: u32,
+    symbol: usize,
+    count: usize,
+    len: u8,
+    values: &mut [u32],
+) {
+    if c.sparse {
         codewords[count] = huff_code;
         c.codeword_lengths[count] = len;
         values[count] = symbol as u32;
+    } else {
+        codewords[symbol] = huff_code;
     }
 }
 
-fn compute_codewords(c: &mut Codebook, codewords: &mut [u32], len: &[u8], values: &mut [u32]) -> bool {
+fn compute_codewords(
+    c: &mut Codebook,
+    codewords: &mut [u32],
+    len: &[u8],
+    values: &mut [u32],
+) -> bool {
     let n = len.len();
     let mut m = 0usize;
     let mut available = [0u32; 32];
     // find the first entry
-    let Some(k) = len.iter().position(|&length| length < NO_CODE) else { return true };
+    let Some(k) = len.iter().position(|&length| length < NO_CODE) else {
+        return true;
+    };
     // add to the list
     add_entry(c, codewords, 0, k, m, len[k], values);
     m += 1;
     // add all available leaves
-    for i in 1..=usize::from(len[k]).min(31) {
-        available[i] = 1u32 << (32 - i);
+    for (i, slot) in available
+        .iter_mut()
+        .enumerate()
+        .take(usize::from(len[k]).min(31) + 1)
+        .skip(1)
+    {
+        *slot = 1u32 << (32 - i);
     }
-    // note that the above code treats the first case specially, but it's really the same as
-    // the following code, so they could probably be combined (except the initial code is 0,
-    // and would use 0x80000000, which isn't representable (in C))
     for i in k + 1..n {
         let mut z = usize::from(len[i]);
         if z == usize::from(NO_CODE) {
@@ -144,11 +170,6 @@ fn compute_codewords(c: &mut Codebook, codewords: &mut [u32], len: &[u8], values
         if z >= 32 {
             return false;
         }
-        // find lowest available leaf (should always be earliest, which is what the
-        // specification calls for)
-        // note that this property, and the fact we can never have more than one free leaf at a
-        // given level, isn't totally trivial to prove, but it seems true and the assert never
-        // fires, so!
         while z > 0 && available[z] == 0 {
             z -= 1;
         }
@@ -172,12 +193,14 @@ fn compute_codewords(c: &mut Codebook, codewords: &mut [u32], len: &[u8], values
 }
 
 /// accelerated huffman table allows fast O(1) match of all symbols of length <=
-/// STB_VORBIS_FAST_HUFFMAN_LENGTH
+/// `STB_VORBIS_FAST_HUFFMAN_LENGTH`
 fn compute_accelerated_huffman(c: &mut Codebook) {
-    for slot in c.fast_huffman.iter_mut() {
-        *slot = -1;
-    }
-    let mut len = if c.sparse { c.sorted_entries } else { c.entries };
+    c.fast_huffman.fill(-1);
+    let mut len = if c.sparse {
+        c.sorted_entries
+    } else {
+        c.entries
+    };
     if len > 32767 {
         len = 32767; // largest possible value we can encode!
     }
@@ -185,7 +208,11 @@ fn compute_accelerated_huffman(c: &mut Codebook) {
         let length = u32::from(c.length(i));
         if length <= FAST_HUFFMAN_LENGTH {
             let entry = i as i32 | (length as i32) << FAST_LENGTH_SHIFT;
-            let mut z = if c.sparse { bit_reverse(c.sorted_codewords.as_ref().map_or(0, |sorted| sorted[i])) } else { c.codewords.as_ref().map_or(0, |codewords| codewords[i]) };
+            let mut z = if c.sparse {
+                bit_reverse(c.sorted_codewords.as_ref().map_or(0, |sorted| sorted[i]))
+            } else {
+                c.codewords.as_ref().map_or(0, |codewords| codewords[i])
+            };
             // set table entries for all bit combinations in the higher bits
             while (z as usize) < FAST_HUFFMAN_TABLE_SIZE {
                 c.fast_huffman[z as usize] = entry;
@@ -207,14 +234,20 @@ fn include_in_sort(c: &Codebook, len: u8) -> bool {
 
 /// if the fast table above doesn't work, we want to binary search them... need to reverse the
 /// bits
-fn compute_sorted_huffman(c: &mut Codebook, codewords: &[u32], lengths: &[u8], values: &[u32]) {
+fn compute_sorted_huffman(
+    c: &mut Codebook,
+    codewords: &[u32],
+    lengths: &[u8],
+    values: &[u32],
+    budget: &mut SetupBudget,
+) -> Result<(), VorbisError> {
     let sorted_entries = c.sorted_entries as usize;
-    let mut sorted = vec![0u32; sorted_entries + 1];
-    // build a list of all the entries
-    // OPTIMIZATION: don't include the short ones, since they'll be caught by FAST_HUFFMAN.
-    // this is kind of a frivolous optimization--I don't see any performance improvement,
-    // but it's like 4 extra lines of code, so.
-    if !c.sparse {
+    let mut sorted = budget.alloc_vec(sorted_entries + 1, 0u32)?;
+    if c.sparse {
+        for i in 0..sorted_entries {
+            sorted[i] = bit_reverse(codewords[i]);
+        }
+    } else {
         let mut k = 0;
         for i in 0..c.entries as usize {
             if include_in_sort(c, lengths[i]) && k < sorted_entries {
@@ -222,22 +255,21 @@ fn compute_sorted_huffman(c: &mut Codebook, codewords: &[u32], lengths: &[u8], v
                 k += 1;
             }
         }
-    } else {
-        for i in 0..sorted_entries {
-            sorted[i] = bit_reverse(codewords[i]);
-        }
     }
     sorted[..sorted_entries].sort_unstable();
     sorted[sorted_entries] = 0xffff_ffff;
 
-    let len = if c.sparse { sorted_entries } else { c.entries as usize };
-    // now we need to indicate how they correspond; we could either
-    //   #1: sort a different data structure that says who they correspond to
-    //   #2: for each sorted entry, search the original list to find who corresponds
-    //   #3: for each original entry, find the sorted entry
-    // #1 requires extra storage, #2 is slow, #3 can use binary search!
+    let len = if c.sparse {
+        sorted_entries
+    } else {
+        c.entries as usize
+    };
     for i in 0..len {
-        let huff_len = if c.sparse { lengths.get(values[i] as usize).copied().unwrap_or(NO_CODE) } else { lengths[i] };
+        let huff_len = if c.sparse {
+            lengths.get(values[i] as usize).copied().unwrap_or(NO_CODE)
+        } else {
+            lengths[i]
+        };
         if include_in_sort(c, huff_len) {
             let code = bit_reverse(codewords[i]);
             let mut x = 0usize;
@@ -261,27 +293,39 @@ fn compute_sorted_huffman(c: &mut Codebook, codewords: &[u32], lengths: &[u8], v
         }
     }
     c.sorted_codewords = Some(sorted);
+    Ok(())
 }
 
-/// The number of values in a lattice codebook's value list (the spec's lookup1_values), with
-/// the float steps stb_vorbis takes; -1 if it can't be right.
+/// The number of values in a lattice codebook's value list (the spec's `lookup1_values`), with
+/// the float steps `stb_vorbis` takes; -1 if it can't be right.
 fn lookup1_values(entries: i32, dim: i32) -> i32 {
-    let mut r = ((f64::from(entries as f32).ln() as f32 / dim as f32) as f64).exp().floor() as i32;
-    if (f64::from(r as f32 + 1.0).powf(f64::from(dim))).floor() as i32 <= entries {
-        // (int) cast for MinGW warning; floor() to avoid _ftol() when non-CRT
+    if entries < 0 || dim <= 0 {
+        return -1;
+    }
+    if entries == 0 {
+        return 0;
+    }
+    // Since entries <= i32::MAX < 2^31, for dim >= 31 we always have 1^dim = 1 <= entries < 2^dim.
+    if dim >= 31 {
+        return 1;
+    }
+    let mut r = f64::from(f64::from(entries as f32).ln() as f32 / dim as f32)
+        .exp()
+        .floor() as i32;
+    if f64::from(r as f32 + 1.0).powf(f64::from(dim)).floor() <= f64::from(entries) {
         r += 1;
     }
     if f64::from(r as f32 + 1.0).powf(f64::from(dim)) <= f64::from(entries) {
         return -1;
     }
-    if (f64::from(r as f32).powf(f64::from(dim))).floor() as i32 > entries {
+    if f64::from(r as f32).powf(f64::from(dim)).floor() > f64::from(entries) {
         return -1;
     }
     r
 }
 
-/// Reads one codebook from the setup header. `last`: no other codebook follows it.
-pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisError> {
+/// Reads one codebook from the setup header.
+pub(crate) fn read_codebook(f: &mut Io, budget: &mut SetupBudget) -> Result<Codebook, VorbisError> {
     let mut c = Codebook::new();
     for sync in [0x42, 0x43, 0x56] {
         if f.get_bits(8) != sync {
@@ -304,7 +348,7 @@ pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisEr
         return Err(VorbisError::OutOfMemory);
     }
     let entries = c.entries as usize;
-    let mut lengths = vec![0u8; entries];
+    let mut lengths = budget.alloc_vec(entries, 0u8)?;
     let mut total = 0i32;
 
     if ordered {
@@ -319,12 +363,13 @@ pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisEr
             if current_entry + n > c.entries {
                 return Err(VorbisError::InvalidSetup);
             }
-            lengths[current_entry as usize..(current_entry + n) as usize].fill(current_length as u8);
+            lengths[current_entry as usize..(current_entry + n) as usize]
+                .fill(current_length as u8);
             current_entry += n;
             current_length += 1;
         }
     } else {
-        for length in lengths.iter_mut() {
+        for length in &mut lengths {
             let present = if c.sparse { f.get_bits(1) != 0 } else { true };
             if present {
                 *length = f.get_bits(5) as u8 + 1;
@@ -344,19 +389,25 @@ pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisEr
     }
 
     // compute the size of the sorted tables
-    let sorted_count = if c.sparse { total } else { lengths.iter().filter(|&&length| u32::from(length) > FAST_HUFFMAN_LENGTH && length != NO_CODE).count() as i32 };
+    let sorted_count = if c.sparse {
+        total
+    } else {
+        lengths
+            .iter()
+            .filter(|&&length| u32::from(length) > FAST_HUFFMAN_LENGTH && length != NO_CODE)
+            .count() as i32
+    };
     c.sorted_entries = sorted_count;
     let sorted_entries = sorted_count as usize;
 
     let mut values: Vec<u32> = Vec::new();
     let mut codewords: Vec<u32>;
-    if !c.sparse {
-        c.codeword_lengths = lengths.clone();
-        codewords = vec![0u32; entries];
+    if c.sparse {
+        c.codeword_lengths = budget.alloc_vec(sorted_entries, 0u8)?;
+        codewords = budget.alloc_vec(sorted_entries, 0u32)?;
+        values = budget.alloc_vec(sorted_entries, 0u32)?;
     } else {
-        c.codeword_lengths = vec![0u8; sorted_entries];
-        codewords = vec![0u32; sorted_entries];
-        values = vec![0u32; sorted_entries];
+        codewords = budget.alloc_vec(entries, 0u32)?;
     }
 
     if !compute_codewords(&mut c, &mut codewords, &lengths, &mut values) {
@@ -364,12 +415,12 @@ pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisEr
     }
 
     if c.sorted_entries != 0 {
-        // allocate an extra slot for sentinels
-        c.sorted_values = vec![0i32; sorted_entries];
-        compute_sorted_huffman(&mut c, &codewords, &lengths, &values);
+        c.sorted_values = budget.alloc_vec(sorted_entries, 0i32)?;
+        compute_sorted_huffman(&mut c, &codewords, &lengths, &values, budget)?;
     }
 
     if !c.sparse {
+        c.codeword_lengths = lengths;
         c.codewords = Some(codewords);
     }
 
@@ -384,27 +435,35 @@ pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisEr
         c.delta_value = float32_unpack(f.get_bits(32));
         c.value_bits = f.get_bits(4) as u8 + 1;
         c.sequence_p = f.get_bits(1) != 0;
-        if c.lookup_type == 1 {
+        let lookup_values: usize = if c.lookup_type == 1 {
             let values = lookup1_values(c.entries, c.dimensions);
             if values < 0 {
                 return Err(VorbisError::InvalidSetup);
             }
-            c.lookup_values = values as u32;
+            values as usize
         } else {
-            c.lookup_values = (c.entries as u32).wrapping_mul(c.dimensions as u32);
-        }
-        if c.lookup_values == 0 {
+            entries
+                .checked_mul(c.dimensions as usize)
+                .ok_or(VorbisError::OutOfMemory)?
+        };
+        if lookup_values == 0 {
             return Err(VorbisError::InvalidSetup);
         }
+        c.lookup_values = u32::try_from(lookup_values).map_err(|_| VorbisError::OutOfMemory)?;
+
         let mut mults: Vec<u16> = Vec::new();
-        for _ in 0..c.lookup_values {
+        for idx in 0..lookup_values {
             let q = f.get_bits(i32::from(c.value_bits));
             if f.valid_bits == EOP {
-                // The packet has run out. stb_vorbis reads zeros from here on, for as many
-                // values as the header claims (it can claim billions), and then for the rest
-                // of the header, which can only fail: at the next codebook, which doesn't
-                // start as one should, or after the last, at a floor of type 0.
-                return Err(if last { VorbisError::FeatureNotSupported } else { VorbisError::InvalidSetup });
+                // The packet has run out before supplying all claimed multiplicands.
+                return Err(VorbisError::InvalidSetup);
+            }
+            if idx.trailing_zeros() >= 12 {
+                let chunk = (lookup_values - idx).min(4096);
+                budget.charge(chunk * std::mem::size_of::<u16>())?;
+                mults
+                    .try_reserve(chunk)
+                    .map_err(|_| VorbisError::OutOfMemory)?;
             }
             mults.push(q as u16);
         }
@@ -415,10 +474,17 @@ pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisEr
             if !(sparse && c.sorted_entries == 0) {
                 let len = if sparse { sorted_entries } else { entries };
                 let dimensions = c.dimensions as usize;
-                c.multiplicands = vec![0.0f32; len * dimensions];
+                let total_mults = len
+                    .checked_mul(dimensions)
+                    .ok_or(VorbisError::OutOfMemory)?;
+                c.multiplicands = budget.alloc_vec(total_mults, 0.0f32)?;
                 let mut last = 0.0f32;
                 for j in 0..len {
-                    let z = if sparse { c.sorted_values[j] as u32 } else { j as u32 };
+                    let z = if sparse {
+                        c.sorted_values[j] as u32
+                    } else {
+                        j as u32
+                    };
                     let mut div = 1u32;
                     for k in 0..dimensions {
                         let off = ((z / div) % c.lookup_values) as usize;
@@ -439,7 +505,7 @@ pub(crate) fn read_codebook(f: &mut Io, last: bool) -> Result<Codebook, VorbisEr
             }
         } else {
             let mut last = 0.0f32;
-            c.multiplicands = Vec::with_capacity(mults.len());
+            c.multiplicands = budget.alloc_vec_with_capacity(mults.len())?;
             for &mult in &mults {
                 let val = f32::from(mult) * c.delta_value + c.minimum_value + last;
                 c.multiplicands.push(val);
@@ -462,9 +528,15 @@ fn codebook_decode_scalar_raw(f: &mut Io, c: &Codebook) -> i32 {
 
     // cases to use binary search: sorted_codewords && !c->codewords
     //                             sorted_codewords && c->entries > 8
-    let binary = if c.entries > 8 { c.sorted_codewords.is_some() } else { c.codewords.is_none() };
+    let binary = if c.entries > 8 {
+        c.sorted_codewords.is_some()
+    } else {
+        c.codewords.is_none()
+    };
     if binary {
-        let Some(sorted) = c.sorted_codewords.as_ref() else { return -1 };
+        let Some(sorted) = c.sorted_codewords.as_ref() else {
+            return -1;
+        };
         // binary search
         let code = bit_reverse(f.acc);
         let mut x = 0usize;
@@ -480,9 +552,17 @@ fn codebook_decode_scalar_raw(f: &mut Io, c: &Codebook) -> i32 {
             }
         }
         // x is now the sorted index
-        let x = if !c.sparse { c.sorted_value(x as i32) } else { x as i32 };
+        let x = if c.sparse {
+            x as i32
+        } else {
+            c.sorted_value(x as i32)
+        };
         // x is now the symbol index
-        let len = if x < 0 { i32::from(NO_CODE) } else { i32::from(c.length(x as usize)) };
+        let len = if x < 0 {
+            i32::from(NO_CODE)
+        } else {
+            i32::from(c.length(x as usize))
+        };
         if f.valid_bits >= len {
             f.acc = f.acc.checked_shr(len as u32).unwrap_or(0);
             f.valid_bits -= len;
@@ -493,14 +573,18 @@ fn codebook_decode_scalar_raw(f: &mut Io, c: &Codebook) -> i32 {
     }
 
     // if small, linear search
-    let Some(codewords) = c.codewords.as_ref() else { return -1 };
-    for i in 0..c.entries as usize {
+    let Some(codewords) = c.codewords.as_ref() else {
+        return -1;
+    };
+    for (i, &codeword) in codewords.iter().enumerate().take(c.entries as usize) {
         let length = c.length(i);
         if length == NO_CODE {
             continue;
         }
-        let mask = 1u32.checked_shl(u32::from(length)).map_or(!0, |bit| bit - 1);
-        if codewords[i] == (f.acc & mask) {
+        let mask = 1u32
+            .checked_shl(u32::from(length))
+            .map_or(!0, |bit| bit - 1);
+        if codeword == (f.acc & mask) {
             if f.valid_bits >= i32::from(length) {
                 f.acc = f.acc.checked_shr(u32::from(length)).unwrap_or(0);
                 f.valid_bits -= i32::from(length);
@@ -516,7 +600,7 @@ fn codebook_decode_scalar_raw(f: &mut Io, c: &Codebook) -> i32 {
     -1
 }
 
-/// stb_vorbis's DECODE_RAW: the next codeword's position in the codebook's tables (the symbol
+/// `stb_vorbis`'s `DECODE_RAW`: the next codeword's position in the codebook's tables (the symbol
 /// itself for a codebook that isn't sparse), or -1.
 #[inline(always)]
 pub(crate) fn decode_raw(f: &mut Io, c: &Codebook) -> i32 {
@@ -541,20 +625,17 @@ pub(crate) fn decode_raw(f: &mut Io, c: &Codebook) -> i32 {
     var
 }
 
-/// stb_vorbis's DECODE: the next symbol, or -1.
+/// `stb_vorbis`'s `DECODE`: the next symbol, or -1.
 #[inline]
 pub(crate) fn decode(f: &mut Io, c: &Codebook) -> i32 {
     let var = decode_raw(f, c);
-    if c.sparse {
-        c.sorted_value(var)
-    } else {
-        var
-    }
+    if c.sparse { c.sorted_value(var) } else { var }
 }
 
 // CODEBOOK_ELEMENT_FAST is an optimization for the CODEBOOK_FLOATS case
 // where we avoid one addition
-fn element(c: &Codebook, off: i32) -> f32 {
+#[inline]
+pub(crate) fn element(c: &Codebook, off: i32) -> f32 {
     if off < 0 {
         return 0.0;
     }
@@ -562,10 +643,10 @@ fn element(c: &Codebook, off: i32) -> f32 {
 }
 
 fn add(output: &mut [f32], index: i64, value: f32) {
-    if index >= 0 {
-        if let Some(slot) = output.get_mut(index as usize) {
-            *slot += value;
-        }
+    if index >= 0
+        && let Some(slot) = output.get_mut(index as usize)
+    {
+        *slot += value;
     }
 }
 
@@ -578,7 +659,7 @@ fn codebook_decode_start(f: &mut Io, c: &Codebook) -> i32 {
         z = decode_raw(f, c);
         if z < 0 {
             // check for EOP
-            if f.bytes_in_seg == 0 && f.last_seg {
+            if f.is_at_eop() {
                 return z;
             }
             f.error(VorbisError::InvalidStream);
@@ -595,21 +676,6 @@ fn elements(c: &Codebook, from: i32, count: i32) -> Option<&[f32]> {
     c.multiplicands.get(from..from.checked_add(count)?)
 }
 
-/// Two of the channel buffers at once.
-#[inline(always)]
-fn two_buffers(buffers: &mut [Vec<f32>], first: usize, second: usize) -> Option<(&mut [f32], &mut [f32])> {
-    if first < second {
-        let (low, high) = buffers.split_at_mut(second);
-        Some((low.get_mut(first)?, high.first_mut()?))
-    } else if second < first {
-        let (low, high) = buffers.split_at_mut(first);
-        let (second, first) = (low.get_mut(second)?, high.first_mut()?);
-        Some((first, second))
-    } else {
-        None
-    }
-}
-
 fn codebook_decode(f: &mut Io, c: &Codebook, output: &mut [f32], offset: i64, len: i32) -> bool {
     let z = codebook_decode_start(f, c);
     if z < 0 {
@@ -620,7 +686,10 @@ fn codebook_decode(f: &mut Io, c: &Codebook, output: &mut [f32], offset: i64, le
     if !c.sequence_p {
         // The usual case, when every value and every place for it is there: the loop below
         // without its looking each of them up.
-        let places = usize::try_from(offset).ok().and_then(|offset| output.get_mut(offset..)).unwrap_or_default();
+        let places = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| output.get_mut(offset..))
+            .unwrap_or_default();
         if let Some(values) = elements(c, z, len).filter(|values| values.len() <= places.len()) {
             let last = 0.0f32;
             for (place, &value) in places.iter_mut().zip(values) {
@@ -639,13 +708,24 @@ fn codebook_decode(f: &mut Io, c: &Codebook, output: &mut [f32], offset: i64, le
     } else {
         let last = 0.0f32;
         for i in 0..len {
-            add(output, offset + i64::from(i), element(c, z.wrapping_add(i)) + last);
+            add(
+                output,
+                offset + i64::from(i),
+                element(c, z.wrapping_add(i)) + last,
+            );
         }
     }
     true
 }
 
-fn codebook_decode_step(f: &mut Io, c: &Codebook, output: &mut [f32], offset: i64, len: i32, step: i32) -> bool {
+fn codebook_decode_step(
+    f: &mut Io,
+    c: &Codebook,
+    output: &mut [f32],
+    offset: i64,
+    len: i32,
+    step: i32,
+) -> bool {
     let z = codebook_decode_start(f, c);
     let mut last = 0.0f32;
     if z < 0 {
@@ -666,7 +746,17 @@ fn codebook_decode_step(f: &mut Io, c: &Codebook, output: &mut [f32], offset: i6
 /// Decodes into several channels at once, a value to each in turn (residue type 2).
 /// `outputs[c]` is the channel buffer a channel of the residue writes to, if it is decoded.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn codebook_decode_deinterleave_repeat(f: &mut Io, c: &Codebook, buffers: &mut [Vec<f32>], outputs: &[Option<usize>], ch: i32, c_inter_p: &mut i32, p_inter_p: &mut i32, len: i32, mut total_decode: i32) -> bool {
+pub(crate) fn codebook_decode_deinterleave_repeat(
+    f: &mut Io,
+    c: &Codebook,
+    buffers: &mut ChannelBuffers,
+    outputs: &[Option<usize>],
+    ch: i32,
+    c_inter_p: &mut i32,
+    p_inter_p: &mut i32,
+    len: i32,
+    mut total_decode: i32,
+) -> bool {
     let mut c_inter = *c_inter_p;
     let mut p_inter = *p_inter_p;
     let mut effective = c.dimensions;
@@ -677,28 +767,25 @@ pub(crate) fn codebook_decode_deinterleave_repeat(f: &mut Io, c: &Codebook, buff
     }
 
     // Most sound there is: two channels, both of them wanted.
-    if ch == 2 && !c.sequence_p && (c_inter == 0 || c_inter == 1) {
-        if let [Some(first), Some(second), ..] = outputs {
-            if let Some((first, second)) = two_buffers(buffers, *first, *second) {
-                return deinterleave_two(f, c, first, second, c_inter_p, p_inter_p, len, total_decode);
-            }
-        }
+    if ch == 2
+        && !c.sequence_p
+        && (c_inter == 0 || c_inter == 1)
+        && let [Some(first), Some(second), ..] = outputs
+        && let Some((first, second)) = buffers.two_mut(*first, *second)
+    {
+        return deinterleave_two(f, c, first, second, c_inter_p, p_inter_p, len, total_decode);
     }
 
     while total_decode > 0 {
         let mut last = 0.0f32;
         let z = decode_raw(f, c);
         if z < 0 {
-            if f.bytes_in_seg == 0 && f.last_seg {
+            if f.is_at_eop() {
                 return false;
             }
             return f.error(VorbisError::InvalidStream);
         }
 
-        // if this will take us off the end of the buffers, stop short!
-        // we check by computing the length of the virtual interleaved
-        // buffer (len*ch), our current offset within it (p_inter*ch)+(c_inter),
-        // and the length we'll be using (effective)
         if c_inter + p_inter * ch + effective > len * ch {
             effective = len * ch - (p_inter * ch - c_inter);
         }
@@ -707,7 +794,7 @@ pub(crate) fn codebook_decode_deinterleave_repeat(f: &mut Io, c: &Codebook, buff
         for i in 0..effective {
             let val = element(c, z.wrapping_add(i)) + last;
             if let Some(Some(channel)) = outputs.get(c_inter as usize) {
-                add(&mut buffers[*channel], i64::from(p_inter), val);
+                add(buffers.channel_mut(*channel), i64::from(p_inter), val);
             }
             c_inter += 1;
             if c_inter == ch {
@@ -729,8 +816,19 @@ pub(crate) fn codebook_decode_deinterleave_repeat(f: &mut Io, c: &Codebook, buff
 
 /// `PAIRS` pairs of values (`VALUES` of them) added to as many places of two channels.
 #[inline(always)]
-fn add_pairs<const PAIRS: usize, const VALUES: usize>(first: &mut [f32], second: &mut [f32], values: &[f32], last: f32) {
-    let (Ok(first), Ok(second), Ok(values)) = (<&mut [f32; PAIRS]>::try_from(first), <&mut [f32; PAIRS]>::try_from(second), <&[f32; VALUES]>::try_from(values)) else { return };
+fn add_pairs<const PAIRS: usize, const VALUES: usize>(
+    first: &mut [f32],
+    second: &mut [f32],
+    values: &[f32],
+    last: f32,
+) {
+    let (Ok(first), Ok(second), Ok(values)) = (
+        <&mut [f32; PAIRS]>::try_from(first),
+        <&mut [f32; PAIRS]>::try_from(second),
+        <&[f32; VALUES]>::try_from(values),
+    ) else {
+        return;
+    };
     for i in 0..PAIRS {
         first[i] += values[i * 2] + last;
         second[i] += values[i * 2 + 1] + last;
@@ -740,7 +838,8 @@ fn add_pairs<const PAIRS: usize, const VALUES: usize>(first: &mut [f32], second:
 /// Any number of pairs of values added to as many places of two channels.
 #[inline(always)]
 fn add_any_pairs(first: &mut [f32], second: &mut [f32], values: &[f32], last: f32) {
-    for ((first, second), pair) in first.iter_mut().zip(second).zip(values.chunks_exact(2)) {
+    let (pairs, _) = values.as_chunks::<2>();
+    for ((first, second), pair) in first.iter_mut().zip(second).zip(pairs) {
         *first += pair[0] + last;
         *second += pair[1] + last;
     }
@@ -749,10 +848,25 @@ fn add_any_pairs(first: &mut [f32], second: &mut [f32], values: &[f32], last: f3
 /// A codeword of a codebook that doesn't have all its values, from the start of a pair on:
 /// what there is of them is added, and nothing for the rest.
 #[cold]
-fn add_values_missing(c: &Codebook, z: i32, first: &mut [f32], second: &mut [f32], at: usize, last: f32) {
+fn add_values_missing(
+    c: &Codebook,
+    z: i32,
+    first: &mut [f32],
+    second: &mut [f32],
+    at: usize,
+    last: f32,
+) {
     for i in 0..c.dimensions {
         let val = element(c, z.wrapping_add(i)) + last;
-        add(if i & 1 == 0 { &mut *first } else { &mut *second }, (at + i as usize / 2) as i64, val);
+        add(
+            if i & 1 == 0 {
+                &mut *first
+            } else {
+                &mut *second
+            },
+            (at + i as usize / 2) as i64,
+            val,
+        );
     }
 }
 
@@ -761,12 +875,22 @@ fn add_values_missing(c: &Codebook, z: i32, first: &mut [f32], second: &mut [f32
 /// is room before sample `limit`. `Err` is what `deinterleave_two` is to give at once.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn whole_codewords(f: &mut Io, c: &Codebook, first: &mut [f32], second: &mut [f32], at: &mut usize, total_decode: &mut i32, limit: usize, last: f32, add_values: impl Fn(&mut [f32], &mut [f32], &[f32], f32)) -> Result<(), bool> {
+fn whole_codewords(
+    f: &mut Io,
+    c: &Codebook,
+    first: &mut [f32],
+    second: &mut [f32],
+    at: &mut usize,
+    total_decode: &mut i32,
+    limit: usize,
+    last: f32,
+    add_values: impl Fn(&mut [f32], &mut [f32], &[f32], f32),
+) -> Result<(), bool> {
     let pairs = c.dimensions as usize / 2;
     while *total_decode > 0 && *at + pairs <= limit {
         let z = decode_raw(f, c);
         if z < 0 {
-            if f.bytes_in_seg == 0 && f.last_seg {
+            if f.is_at_eop() {
                 return Err(false);
             }
             return Err(f.error(VorbisError::InvalidStream));
@@ -774,7 +898,12 @@ fn whole_codewords(f: &mut Io, c: &Codebook, first: &mut [f32], second: &mut [f3
         let z = z.wrapping_mul(c.dimensions);
         *total_decode -= c.dimensions;
         match elements(c, z, c.dimensions) {
-            Some(values) => add_values(&mut first[*at..*at + pairs], &mut second[*at..*at + pairs], values, last),
+            Some(values) => add_values(
+                &mut first[*at..*at + pairs],
+                &mut second[*at..*at + pairs],
+                values,
+                last,
+            ),
             None => add_values_missing(c, z, first, second, *at, last),
         }
         *at += pairs;
@@ -786,23 +915,70 @@ fn whole_codewords(f: &mut Io, c: &Codebook, first: &mut [f32], second: &mut [f3
 /// codebook whose values don't build on each other: the same additions to the same places,
 /// with what doesn't change from one codeword to the next found once.
 #[allow(clippy::too_many_arguments)]
-fn deinterleave_two(f: &mut Io, c: &Codebook, first: &mut [f32], second: &mut [f32], c_inter_p: &mut i32, p_inter_p: &mut i32, len: i32, mut total_decode: i32) -> bool {
+fn deinterleave_two(
+    f: &mut Io,
+    c: &Codebook,
+    first: &mut [f32],
+    second: &mut [f32],
+    c_inter_p: &mut i32,
+    p_inter_p: &mut i32,
+    len: i32,
+    mut total_decode: i32,
+) -> bool {
     let mut c_inter = *c_inter_p;
     let mut p_inter = *p_inter_p;
     let mut effective = c.dimensions;
     // (Added to each value as stb_vorbis adds it: it makes a -0.0 a 0.0.)
     let last = 0.0f32;
 
-    // Nearly all of it: from the start of a pair, codewords of a whole number of pairs, each
-    // of which fits before `len` (so that stb_vorbis's "stop short" below has nothing to do).
     if c_inter == 0 && c.dimensions > 0 && c.dimensions & 1 == 0 && p_inter >= 0 && len >= 0 {
         let limit = (len as usize).min(first.len()).min(second.len());
         let mut at = p_inter as usize;
         let done = match c.dimensions {
-            2 => whole_codewords(f, c, first, second, &mut at, &mut total_decode, limit, last, add_pairs::<1, 2>),
-            4 => whole_codewords(f, c, first, second, &mut at, &mut total_decode, limit, last, add_pairs::<2, 4>),
-            8 => whole_codewords(f, c, first, second, &mut at, &mut total_decode, limit, last, add_pairs::<4, 8>),
-            _ => whole_codewords(f, c, first, second, &mut at, &mut total_decode, limit, last, add_any_pairs),
+            2 => whole_codewords(
+                f,
+                c,
+                first,
+                second,
+                &mut at,
+                &mut total_decode,
+                limit,
+                last,
+                add_pairs::<1, 2>,
+            ),
+            4 => whole_codewords(
+                f,
+                c,
+                first,
+                second,
+                &mut at,
+                &mut total_decode,
+                limit,
+                last,
+                add_pairs::<2, 4>,
+            ),
+            8 => whole_codewords(
+                f,
+                c,
+                first,
+                second,
+                &mut at,
+                &mut total_decode,
+                limit,
+                last,
+                add_pairs::<4, 8>,
+            ),
+            _ => whole_codewords(
+                f,
+                c,
+                first,
+                second,
+                &mut at,
+                &mut total_decode,
+                limit,
+                last,
+                add_any_pairs,
+            ),
         };
         if let Err(result) = done {
             return result;
@@ -814,7 +990,7 @@ fn deinterleave_two(f: &mut Io, c: &Codebook, first: &mut [f32], second: &mut [f
     while total_decode > 0 {
         let z = decode_raw(f, c);
         if z < 0 {
-            if f.bytes_in_seg == 0 && f.last_seg {
+            if f.is_at_eop() {
                 return false;
             }
             return f.error(VorbisError::InvalidStream);
@@ -846,7 +1022,12 @@ fn deinterleave_two(f: &mut Io, c: &Codebook, first: &mut [f32], second: &mut [f
 /// `COUNT` values added to as many places of a channel.
 #[inline(always)]
 fn add_run<const COUNT: usize>(places: &mut [f32], values: &[f32], last: f32) {
-    let (Ok(places), Ok(values)) = (<&mut [f32; COUNT]>::try_from(places), <&[f32; COUNT]>::try_from(values)) else { return };
+    let (Ok(places), Ok(values)) = (
+        <&mut [f32; COUNT]>::try_from(places),
+        <&[f32; COUNT]>::try_from(values),
+    ) else {
+        return;
+    };
     for i in 0..COUNT {
         places[i] += values[i] + last;
     }
@@ -865,7 +1046,11 @@ fn add_any_run(places: &mut [f32], values: &[f32], last: f32) {
 #[cold]
 fn add_run_missing(c: &Codebook, z: i32, target: &mut [f32], at: usize, last: f32) {
     for i in 0..c.dimensions {
-        add(target, (at + i as usize) as i64, element(c, z.wrapping_add(i)) + last);
+        add(
+            target,
+            (at + i as usize) as i64,
+            element(c, z.wrapping_add(i)) + last,
+        );
     }
 }
 
@@ -873,7 +1058,15 @@ fn add_run_missing(c: &Codebook, z: i32, target: &mut [f32], at: usize, last: f3
 /// while there are `n - k` values still to come that make a whole codeword, and room for it.
 /// False is a packet that ended or a broken one, as [`codebook_decode`] gives it.
 #[inline(always)]
-fn whole_codewords_one(f: &mut Io, c: &Codebook, target: &mut [f32], offset: &mut i32, k: &mut i32, n: i32, add_values: impl Fn(&mut [f32], &[f32], f32)) -> bool {
+fn whole_codewords_one(
+    f: &mut Io,
+    c: &Codebook,
+    target: &mut [f32],
+    offset: &mut i32,
+    k: &mut i32,
+    n: i32,
+    add_values: impl Fn(&mut [f32], &[f32], f32),
+) -> bool {
     let size = c.dimensions as usize;
     // (Added to each value as stb_vorbis adds it: it makes a -0.0 a 0.0.)
     let last = 0.0f32;
@@ -881,7 +1074,7 @@ fn whole_codewords_one(f: &mut Io, c: &Codebook, target: &mut [f32], offset: &mu
         let z = decode_raw(f, c);
         if z < 0 {
             // check for EOP
-            if !(f.bytes_in_seg == 0 && f.last_seg) {
+            if !f.is_at_eop() {
                 f.error(VorbisError::InvalidStream);
             }
             return false;
@@ -899,11 +1092,25 @@ fn whole_codewords_one(f: &mut Io, c: &Codebook, target: &mut [f32], offset: &mu
 }
 
 /// Residue types 0 and 1: `n` values of `target` from `offset` on.
-pub(crate) fn residue_decode(f: &mut Io, book: &Codebook, target: &mut [f32], mut offset: i32, n: i32, rtype: u16) -> bool {
+pub(crate) fn residue_decode(
+    f: &mut Io,
+    book: &Codebook,
+    target: &mut [f32],
+    mut offset: i32,
+    n: i32,
+    rtype: u16,
+) -> bool {
     if rtype == 0 {
         let step = n / book.dimensions.max(1);
         for k in 0..step {
-            if !codebook_decode_step(f, book, target, i64::from(offset) + i64::from(k), n - offset - k, step) {
+            if !codebook_decode_step(
+                f,
+                book,
+                target,
+                i64::from(offset) + i64::from(k),
+                n - offset - k,
+                step,
+            ) {
                 return false;
             }
         }
@@ -940,7 +1147,21 @@ mod tests {
 
     #[test]
     fn the_specifications_log() {
-        let expected = [(0, 0), (1, 1), (2, 2), (3, 2), (4, 3), (7, 3), (8, 4), (255, 8), (256, 9), (1 << 14, 15), (1 << 24, 25), (i32::MAX, 31), (-1, 0)];
+        let expected = [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (3, 2),
+            (4, 3),
+            (7, 3),
+            (8, 4),
+            (255, 8),
+            (256, 9),
+            (1 << 14, 15),
+            (1 << 24, 25),
+            (i32::MAX, 31),
+            (-1, 0),
+        ];
         for (n, log) in expected {
             assert_eq!(ilog(n), log, "{n}");
         }
@@ -963,5 +1184,10 @@ mod tests {
         assert_eq!(lookup1_values(80, 4), 2);
         assert_eq!(lookup1_values(625, 4), 5);
         assert_eq!(lookup1_values(1, 1), 1);
+        assert_eq!(lookup1_values(16_777_215, 65535), 1);
+        assert_eq!(lookup1_values(i32::MAX, 31), 1);
+        assert_eq!(lookup1_values(i32::MAX, 30), 2);
+        assert_eq!(lookup1_values(0, 4), 0);
+        assert_eq!(lookup1_values(10, 0), -1);
     }
 }
