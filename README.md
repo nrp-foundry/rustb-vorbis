@@ -45,7 +45,7 @@ with `cargo add rustb-vorbis`, or put it in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rustb-vorbis = "0.1"
+rustb-vorbis = "0.2"
 ```
 
 The API documentation is on [docs.rs](https://docs.rs/rustb-vorbis).
