@@ -6,6 +6,7 @@ use crate::io::{EOP, Io, IoState, OGG_PAGE_HEADER};
 use crate::seek::crc32_update;
 use crate::setup::{self, Setup};
 use crate::{CommentTags, Pi, VorbisError, VorbisInfo};
+use alloc::vec::Vec;
 
 /// How many pages the search for a page follows at once (`STB_VORBIS_PUSHDATA_CRC_COUNT`).
 const PUSHDATA_CRC_COUNT: usize = 4;
@@ -97,8 +98,8 @@ pub struct VorbisPush {
     scan: [CrcScan; PUSHDATA_CRC_COUNT],
 }
 
-impl std::fmt::Debug for VorbisPush {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for VorbisPush {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("VorbisPush")
             .field("info", &self.info())
             .field("sample_offset", &self.sample_offset())
@@ -134,11 +135,7 @@ impl VorbisPush {
         let mut io_state = IoState::new();
         io_state.push_mode = true;
         let setup_res = {
-            let mut io = Io {
-                state: &mut io_state,
-                data,
-                file: None,
-            };
+            let mut io = Io::new_memory(&mut io_state, data);
             setup::start_decoder(&mut io, pi)
         };
         match setup_res {
@@ -183,7 +180,7 @@ impl VorbisPush {
     /// The encoder's name from the comment header as UTF-8, if valid UTF-8.
     #[must_use]
     pub fn vendor_str(&self) -> Option<&str> {
-        std::str::from_utf8(&self.setup.vendor).ok()
+        core::str::from_utf8(&self.setup.vendor).ok()
     }
 
     /// The comment header's `"NAME=value"` entries, as the file has them (usually UTF-8).
@@ -259,11 +256,7 @@ impl VorbisPush {
         loop {
             // check that we have the entire packet in memory
             let whole_present = {
-                let mut io = Io {
-                    state: &mut self.io_state,
-                    data,
-                    file: None,
-                };
+                let mut io = Io::new_memory(&mut self.io_state, data);
                 io.is_whole_packet_present(self.state.previous_length)
             };
             if !whole_present {
@@ -279,11 +272,7 @@ impl VorbisPush {
             }
 
             let decoded = {
-                let mut io = Io {
-                    state: &mut self.io_state,
-                    data,
-                    file: None,
-                };
+                let mut io = Io::new_memory(&mut self.io_state, data);
                 vorbis_decode_packet(&mut io, &self.setup, &mut self.state)
             };
 
@@ -303,11 +292,7 @@ impl VorbisPush {
                 if skip_packet {
                     self.io_state.error = None;
                     {
-                        let mut io = Io {
-                            state: &mut self.io_state,
-                            data,
-                            file: None,
-                        };
+                        let mut io = Io::new_memory(&mut self.io_state, data);
                         while io.get8_packet() != EOP {
                             if io.eof {
                                 break;

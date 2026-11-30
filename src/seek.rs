@@ -391,7 +391,10 @@ impl Vorbis<'_> {
         let mut f = IoView {
             state: &mut self.io_state,
             data: self.data,
+            #[cfg(feature = "std")]
             file: self.file.as_mut(),
+            #[cfg(not(feature = "std"))]
+            _marker: core::marker::PhantomData,
         }
         .into_io();
         let start = vorbis_decode_initial(&mut f, &self.setup, &mut self.state)?;
@@ -610,7 +613,10 @@ impl Vorbis<'_> {
 struct IoView<'s, 'f> {
     state: &'s mut crate::io::IoState,
     data: &'s [u8],
+    #[cfg(feature = "std")]
     file: Option<&'s mut crate::io::FileIo<'f>>,
+    #[cfg(not(feature = "std"))]
+    _marker: core::marker::PhantomData<&'f ()>,
 }
 
 impl<'s, 'f> IoView<'s, 'f> {
@@ -618,7 +624,10 @@ impl<'s, 'f> IoView<'s, 'f> {
         crate::io::Io {
             state: self.state,
             data: self.data,
+            #[cfg(feature = "std")]
             file: self.file,
+            #[cfg(not(feature = "std"))]
+            _marker: core::marker::PhantomData,
         }
     }
 }
@@ -626,6 +635,7 @@ impl<'s, 'f> IoView<'s, 'f> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn the_ogg_checksum() {

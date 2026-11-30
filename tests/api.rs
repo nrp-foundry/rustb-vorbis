@@ -1,8 +1,9 @@
 //! How the decoder behaves, on the sounds in `tests/data` and on broken copies of them.
 
-use rustb_vorbis::{
-    Pi, Vorbis, VorbisError, VorbisPush, decode_filename, decode_memory, decode_memory_with_pi,
-};
+#[cfg(feature = "std")]
+use rustb_vorbis::decode_filename;
+use rustb_vorbis::{Pi, Vorbis, VorbisError, VorbisPush, decode_memory, decode_memory_with_pi};
+#[cfg(feature = "std")]
 use std::io::Seek;
 
 fn sound(name: &str) -> Vec<u8> {
@@ -393,10 +394,12 @@ fn finding_its_place_again() {
     }
 }
 
+#[cfg(feature = "std")]
 fn path(name: &str) -> String {
     format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn a_file_on_disk_gives_the_same_samples() {
     for name in ["stereo_48k_q5.ogg", "mono_long.ogg", "mono_tiny.ogg"] {
@@ -436,8 +439,10 @@ fn a_file_on_disk_gives_the_same_samples() {
     }
 }
 
+#[cfg(feature = "std")]
 fn sendable<T: Send + Sync>(_: &T) {}
 
+#[cfg(feature = "std")]
 #[test]
 fn files_opened_other_ways() {
     let data = sound("stereo_48k_q5.ogg");
@@ -556,6 +561,7 @@ fn exercise(data: &[u8]) {
     vorbis.take_error();
 
     // As a file read through.
+    #[cfg(feature = "std")]
     if let Ok(mut vorbis) = Vorbis::open_file(std::io::Cursor::new(data)) {
         let length = vorbis.stream_length_in_samples();
         let mut frames = 0;

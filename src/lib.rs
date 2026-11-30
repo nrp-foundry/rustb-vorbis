@@ -25,8 +25,9 @@
 //! - [`Vorbis`], `stb_vorbis`'s "pull" API: opening, the stream's information and comments,
 //!   decoding by frame or by any number of samples as floats or 16-bit integers (with its down-mix
 //!   to mono and stereo), seeking, and the stream's length. The file is either held in memory
-//!   ([`Vorbis::open`]) or read from disk as it is decoded ([`Vorbis::open_filename`],
-//!   [`Vorbis::open_file`], [`Vorbis::open_file_section`], [`Vorbis::open_file_section_bounded`]).
+//!   ([`Vorbis::open`], available in `#![no_std]` + `alloc`) or, with the default `std` feature,
+//!   read from disk as it is decoded (`Vorbis::open_filename`, `Vorbis::open_file`,
+//!   `Vorbis::open_file_section`, `Vorbis::open_file_section_bounded`).
 //! - [`VorbisPush`], `stb_vorbis`'s "push" API: the decoder is handed the file a piece at a time,
 //!   as the bytes arrive, and gives a frame whenever it has the whole of one.
 //! - [`VorbisPacketDecoder`], a container-agnostic raw packet decoder for demuxed Vorbis streams
@@ -34,7 +35,8 @@
 //!   `VorbisHeaderUnpacker` when the optional `ogg` feature (`ogg_nrp`) is enabled.
 //!
 //! Both Vorbis I floor types — Floor 1 (piecewise linear) and legacy Floor 0 (Bark-scale LSP) —
-//! are supported.
+//! are supported, and the entire in-memory pull, push, and packet decoding API (including seeking
+//! and the optional `ogg` bridge) works in `#![no_std]` + `alloc` (`default-features = false`).
 //!
 //! `stb_vorbis`'s tables depend a little on how it is built, and so do its samples in their last
 //! bits: [`Pi`] chooses which build to be the same as.
@@ -42,6 +44,8 @@
 //! Where `stb_vorbis` would read or write outside its buffers on a broken file, this stops or
 //! reads zeros instead; on files that are valid the two agree.
 
+#![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 // The code follows stb_vorbis's line for line, and these are its shapes.
 #![allow(
@@ -54,9 +58,12 @@
     clippy::too_many_arguments
 )]
 
+extern crate alloc;
+
 mod codebook;
 mod decode;
 mod io;
+pub(crate) mod math;
 mod mdct;
 mod packet;
 mod push;
@@ -65,13 +72,20 @@ mod seek;
 mod setup;
 mod tables;
 
+use alloc::vec;
+use alloc::vec::Vec;
 use decode::{DecoderState, vorbis_decode_packet, vorbis_finish_frame};
-use io::{FileIo, Io, IoState, ProbedPage};
+#[cfg(feature = "std")]
+use io::FileIo;
+use io::{Io, IoState, ProbedPage};
 use setup::Setup;
+#[cfg(feature = "std")]
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(feature = "std")]
 use std::path::Path;
 
 #[cfg(feature = "ogg")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ogg")))]
 pub use packet::VorbisHeaderUnpacker;
 pub use packet::{AudioFrame, AudioFrameIter, VorbisPacketDecoder};
 pub use push::{PushFrame, VorbisPush};
@@ -166,8 +180,8 @@ impl VorbisError {
     }
 }
 
-impl std::fmt::Display for VorbisError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for VorbisError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let text = match self {
             VorbisError::NeedMoreData => "more data is needed",
             VorbisError::InvalidApiMixing => "the push and pull APIs can't be mixed",
@@ -200,7 +214,7 @@ impl std::fmt::Display for VorbisError {
     }
 }
 
-impl std::error::Error for VorbisError {}
+impl core::error::Error for VorbisError {}
 
 /// Which `stb_vorbis` build's trigonometric tables to match. Its tables are made with the C
 /// library's `M_PI`, and where the library's headers don't have that, with a constant of its own,
@@ -224,7 +238,7 @@ pub enum Pi {
 /// Iterator over valid UTF-8 `"KEY=value"` user comments in a Vorbis comment header.
 #[derive(Clone, Debug)]
 pub struct CommentTags<'a> {
-    comments: std::slice::Iter<'a, Vec<u8>>,
+    comments: core::slice::Iter<'a, Vec<u8>>,
 }
 
 impl<'a> CommentTags<'a> {
@@ -240,7 +254,7 @@ impl<'a> Iterator for CommentTags<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         for raw in self.comments.by_ref() {
-            if let Ok(text) = std::str::from_utf8(raw)
+            if let Ok(text) = core::str::from_utf8(raw)
                 && let Some(pair) = text.split_once('=')
             {
                 return Some(pair);
@@ -250,6 +264,7 @@ impl<'a> Iterator for CommentTags<'a> {
     }
 }
 
+#[cfg(feature = "std")]
 impl Vorbis<'static> {
     /// Opens an Ogg Vorbis file on disk by its name (`stb_vorbis_open_filename`). The file is
     /// read as it is decoded, not all at once, so a long file takes no more memory than a
@@ -259,6 +274,7 @@ impl Vorbis<'static> {
     ///
     /// Returns [`VorbisError::FileOpenFailure`] if the file cannot be opened or is 2 GiB or
     /// larger, or another [`VorbisError`] if the Vorbis headers are invalid.
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_filename<P: AsRef<Path>>(filename: P) -> Result<Vorbis<'static>, VorbisError> {
         Vorbis::open_filename_with_pi(filename, Pi::default())
     }
@@ -269,6 +285,7 @@ impl Vorbis<'static> {
     ///
     /// Returns [`VorbisError::FileOpenFailure`] if the file cannot be opened or is 2 GiB or
     /// larger, or another [`VorbisError`] if the Vorbis headers are invalid.
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_filename_with_pi<P: AsRef<Path>>(
         filename: P,
         pi: Pi,
@@ -294,6 +311,7 @@ pub struct VorbisInfo {
 pub struct Vorbis<'a> {
     pub(crate) io_state: IoState,
     pub(crate) data: &'a [u8],
+    #[cfg(feature = "std")]
     pub(crate) file: Option<FileIo<'a>>,
     pub(crate) setup: Setup,
     pub(crate) state: DecoderState,
@@ -301,8 +319,8 @@ pub struct Vorbis<'a> {
     pub(crate) total_samples: u32,
 }
 
-impl std::fmt::Debug for Vorbis<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for Vorbis<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Vorbis")
             .field("info", &self.info())
             .field("sample_offset", &self.sample_offset())
@@ -318,7 +336,10 @@ impl<'a> Vorbis<'a> {
         Io {
             state: &mut self.io_state,
             data: self.data,
+            #[cfg(feature = "std")]
             file: self.file.as_mut(),
+            #[cfg(not(feature = "std"))]
+            _marker: core::marker::PhantomData,
         }
     }
 
@@ -327,7 +348,10 @@ impl<'a> Vorbis<'a> {
             let mut io = Io {
                 state: &mut self.io_state,
                 data: self.data,
+                #[cfg(feature = "std")]
                 file: self.file.as_mut(),
+                #[cfg(not(feature = "std"))]
+                _marker: core::marker::PhantomData,
             };
             vorbis_decode_packet(&mut io, &self.setup, &mut self.state)
         };
@@ -364,17 +388,14 @@ impl<'a> Vorbis<'a> {
         }
         let mut io_state = IoState::new();
         let setup = {
-            let mut io = Io {
-                state: &mut io_state,
-                data,
-                file: None,
-            };
+            let mut io = Io::new_memory(&mut io_state, data);
             setup::start_decoder(&mut io, pi)?
         };
         let state = DecoderState::new(&setup);
         let mut vorbis = Vorbis {
             io_state,
             data,
+            #[cfg(feature = "std")]
             file: None,
             setup,
             state,
@@ -393,6 +414,8 @@ impl<'a> Vorbis<'a> {
     /// Returns [`VorbisError::FileOpenFailure`] if seeking fails, the current position is past the
     /// end of the stream, or the stream reaches 2 GiB or beyond; or another [`VorbisError`] if the
     /// headers are invalid.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_file<R: Read + Seek + Send + Sync + 'a>(
         file: R,
     ) -> Result<Vorbis<'a>, VorbisError> {
@@ -406,6 +429,8 @@ impl<'a> Vorbis<'a> {
     /// Returns [`VorbisError::FileOpenFailure`] if seeking fails, `start > end`, or the file
     /// offset/length exceeds `i32::MAX` (2 GiB); or another [`VorbisError`] if the headers are
     /// invalid.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_file_with_pi<R: Read + Seek + Send + Sync + 'a>(
         mut file: R,
         pi: Pi,
@@ -436,6 +461,8 @@ impl<'a> Vorbis<'a> {
     ///
     /// Returns [`VorbisError::FileOpenFailure`] if `file`'s start position cannot be determined or
     /// exceeds `u32::MAX`, or another [`VorbisError`] if the headers are invalid.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_file_section<R: Read + Seek + Send + Sync + 'a>(
         file: R,
         length: u32,
@@ -449,6 +476,8 @@ impl<'a> Vorbis<'a> {
     ///
     /// Returns [`VorbisError::FileOpenFailure`] if `file`'s start position cannot be determined or
     /// exceeds `u32::MAX`, or another [`VorbisError`] if the headers are invalid.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_file_section_with_pi<R: Read + Seek + Send + Sync + 'a>(
         file: R,
         length: u32,
@@ -466,6 +495,8 @@ impl<'a> Vorbis<'a> {
     /// Returns [`VorbisError::FileOpenFailure`] if `file`'s start position cannot be determined or
     /// exceeds `u32::MAX`, or another [`VorbisError`] if the headers within those `length` bytes
     /// are truncated or invalid.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_file_section_bounded<R: Read + Seek + Send + Sync + 'a>(
         file: R,
         length: u32,
@@ -480,6 +511,8 @@ impl<'a> Vorbis<'a> {
     ///
     /// Returns [`VorbisError::FileOpenFailure`] if `file`'s start position cannot be determined or
     /// exceeds `u32::MAX`, or another [`VorbisError`] if the headers are invalid.
+    #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     pub fn open_file_section_bounded_with_pi<R: Read + Seek + Send + Sync + 'a>(
         file: R,
         length: u32,
@@ -488,6 +521,7 @@ impl<'a> Vorbis<'a> {
         Vorbis::open_file_section_inner(file, length, pi, true)
     }
 
+    #[cfg(feature = "std")]
     fn open_file_section_inner<R: Read + Seek + Send + Sync + 'a>(
         mut file: R,
         length: u32,
@@ -500,7 +534,7 @@ impl<'a> Vorbis<'a> {
             .and_then(|start| u32::try_from(start).ok())
             .ok_or(VorbisError::FileOpenFailure)?;
         let mut io_state = IoState::new();
-        let mut file_io = FileIo::new(Box::new(file), start, length, bounded);
+        let mut file_io = FileIo::new(alloc::boxed::Box::new(file), start, length, bounded);
         let setup = {
             let mut io = Io {
                 state: &mut io_state,
@@ -542,7 +576,7 @@ impl<'a> Vorbis<'a> {
     /// The encoder's name from the comment header as UTF-8, if valid UTF-8.
     #[must_use]
     pub fn vendor_str(&self) -> Option<&str> {
-        std::str::from_utf8(&self.setup.vendor).ok()
+        core::str::from_utf8(&self.setup.vendor).ok()
     }
 
     /// The comment header's `"NAME=value"` entries, as the file has them (usually UTF-8).
@@ -583,6 +617,7 @@ impl<'a> Vorbis<'a> {
         if self.io_state.push_mode || self.io_state.packet_mode {
             return 0;
         }
+        #[cfg(feature = "std")]
         if let Some(file) = &self.file {
             return file.pos.wrapping_sub(u64::from(file.start)) as u32;
         }
@@ -597,7 +632,10 @@ impl<'a> Vorbis<'a> {
             let mut io = Io {
                 state: &mut self.io_state,
                 data: self.data,
+                #[cfg(feature = "std")]
                 file: self.file.as_mut(),
+                #[cfg(not(feature = "std"))]
+                _marker: core::marker::PhantomData,
             };
             vorbis_decode_packet(&mut io, &self.setup, &mut self.state)
         };
@@ -838,6 +876,8 @@ pub fn decode_memory_with_pi(data: &[u8], pi: Pi) -> Result<(usize, u32, Vec<i16
 ///
 /// Returns a [`VorbisError`] if opening the file fails or if growing the decoded sample buffer
 /// runs out of memory ([`VorbisError::OutOfMemory`]).
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn decode_filename<P: AsRef<Path>>(filename: P) -> Result<(usize, u32, Vec<i16>), VorbisError> {
     decode_filename_with_pi(filename, Pi::default())
 }
@@ -848,6 +888,8 @@ pub fn decode_filename<P: AsRef<Path>>(filename: P) -> Result<(usize, u32, Vec<i
 ///
 /// Returns a [`VorbisError`] if opening the file fails or if growing the decoded sample buffer
 /// runs out of memory ([`VorbisError::OutOfMemory`]).
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn decode_filename_with_pi<P: AsRef<Path>>(
     filename: P,
     pi: Pi,
@@ -1065,4 +1107,59 @@ pub fn __doctest_tiny_ogg() -> Vec<u8> {
     let refs: Vec<&[u8]> = packets.iter().map(Vec::as_slice).collect();
     out.extend_from_slice(&ogg_page(0x04, 64, serial, 2, &refs));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_core_error<E: core::error::Error>(err: &E) {
+        assert!(err.source().is_none());
+    }
+
+    #[test]
+    fn no_std_vorbis_pull_seek_push_and_packet_decode() {
+        assert_core_error(&VorbisError::InvalidSetup);
+
+        // 1. Decode synthetic Ogg & raw packets across all three Pi modes.
+        let tiny_ogg = __doctest_tiny_ogg();
+        for pi in [Pi::Double, Pi::Float, Pi::FloatCpp] {
+            let (ch, rate, pcm) = decode_memory_with_pi(&tiny_ogg, pi).unwrap();
+            assert_eq!((ch, rate, pcm.len()), (1, 44100, 64));
+        }
+
+        let (ident, comment, setup, packets) = __doctest_tiny_packets();
+        let mut pkt_dec = VorbisPacketDecoder::from_headers(&ident, &comment, &setup).unwrap();
+        let mut pkt_samples = 0usize;
+        for pkt in &packets {
+            pkt_samples += pkt_dec.decode_packet(pkt).unwrap().samples();
+        }
+        assert_eq!(pkt_samples, 64);
+
+        // 2. Decode real stereo 48 kHz Vorbis audio from memory (exercises MDCT, Floor 1,
+        //    residue, seeking, and VorbisPush under soft_math when `std` is disabled).
+        let stereo = include_bytes!("../tests/data/stereo_48k_q5.ogg");
+        let (ch, rate, whole_pcm) = decode_memory(stereo).unwrap();
+        assert_eq!((ch, rate, whole_pcm.len()), (2, 48000, 96000));
+        let peak = whole_pcm.iter().map(|&s| i32::from(s).abs()).max().unwrap();
+        assert!(peak > 5000);
+
+        let mut pull = Vorbis::open(stereo).unwrap();
+        assert_eq!(pull.stream_length_in_samples(), 48000);
+        pull.seek(24_000).unwrap();
+        let mut mid = [0i16; 512];
+        let got = pull.get_samples_short_interleaved(2, &mut mid);
+        assert_eq!(got, 256);
+        assert_eq!(&mid[..], &whole_pcm[48_000..48_512]);
+
+        let (mut push, mut pos) = VorbisPush::open(stereo).unwrap();
+        let mut push_samples = 0usize;
+        while pos < stereo.len() {
+            let step = push.decode_frame(&stereo[pos..]);
+            assert!(step.bytes_used > 0);
+            pos += step.bytes_used;
+            push_samples += step.samples;
+        }
+        assert_eq!(push_samples, 48000);
+    }
 }

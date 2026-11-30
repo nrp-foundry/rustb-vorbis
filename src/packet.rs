@@ -6,7 +6,8 @@ use crate::io::{EOP, Io, IoState};
 use crate::samples;
 use crate::setup::{self, Setup};
 use crate::{CommentTags, Pi, VorbisError, VorbisInfo};
-use std::ops::Index;
+use alloc::vec::Vec;
+use core::ops::Index;
 
 /// Zero-allocation planar view over the float samples decoded from a single Vorbis audio packet.
 ///
@@ -87,8 +88,8 @@ impl<'a> Index<usize> for AudioFrame<'a> {
     }
 }
 
-impl std::fmt::Debug for AudioFrame<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for AudioFrame<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("AudioFrame")
             .field("channels", &self.channels)
             .field("samples", &self.samples)
@@ -166,8 +167,8 @@ pub struct VorbisPacketDecoder {
     state: DecoderState,
 }
 
-impl std::fmt::Debug for VorbisPacketDecoder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for VorbisPacketDecoder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("VorbisPacketDecoder")
             .field("info", &self.info())
             .field("sample_offset", &self.sample_offset())
@@ -237,7 +238,7 @@ impl VorbisPacketDecoder {
     /// Vendor string from the comment header as UTF-8, if valid UTF-8.
     #[must_use]
     pub fn vendor_str(&self) -> Option<&str> {
-        std::str::from_utf8(&self.setup.vendor).ok()
+        core::str::from_utf8(&self.setup.vendor).ok()
     }
 
     /// Raw `"NAME=value"` comment entries from the comment header.
@@ -300,11 +301,7 @@ impl VorbisPacketDecoder {
         }
 
         let decoded = {
-            let mut io = Io {
-                state: &mut self.io_state,
-                data: packet,
-                file: None,
-            };
+            let mut io = Io::new_memory(&mut self.io_state, packet);
             vorbis_decode_packet(&mut io, &self.setup, &mut self.state)
         };
 
@@ -413,6 +410,7 @@ impl VorbisPacketDecoder {
     /// Returns [`VorbisError::BadPacketType`] if `packet` is a header packet, or
     /// [`VorbisError::InvalidStream`] if `packet` is malformed.
     #[cfg(feature = "ogg")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "ogg")))]
     pub fn decode_ogg_packet(
         &mut self,
         packet: &ogg_nrp::Packet<'_>,
@@ -430,6 +428,7 @@ impl VorbisPacketDecoder {
     /// Returns [`VorbisError::BadPacketType`] or [`VorbisError::InvalidStream`] if `packet` cannot
     /// be decoded.
     #[cfg(feature = "ogg")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "ogg")))]
     pub fn decode_ogg_packet_i16_interleaved(
         &mut self,
         packet: &ogg_nrp::Packet<'_>,
@@ -485,6 +484,7 @@ fn ogg_granulepos_u32(granulepos: i64) -> Option<u32> {
 /// Designed to compose directly with [`ogg_nrp::OggDemuxer`] (and `theora_nrp` for `.ogv` video
 /// playback).
 #[cfg(feature = "ogg")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ogg")))]
 #[derive(Clone, Debug)]
 pub struct VorbisHeaderUnpacker {
     pi: Pi,

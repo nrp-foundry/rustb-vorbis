@@ -3,8 +3,12 @@
 
 use crate::codebook::{Codebook, ilog, read_codebook};
 use crate::io::{EOP, Io};
+use crate::math;
 use crate::mdct::BlockTables;
 use crate::{DEFAULT_MAX_SETUP_BYTES, Pi, VorbisError};
+use alloc::boxed::Box;
+use alloc::vec;
+use alloc::vec::Vec;
 
 const VORBIS_PACKET_ID: i32 = 1;
 const VORBIS_PACKET_COMMENT: i32 = 3;
@@ -33,7 +37,7 @@ impl SetupBudget {
 
     pub fn alloc_vec<T: Clone>(&mut self, len: usize, fill: T) -> Result<Vec<T>, VorbisError> {
         let bytes = len
-            .checked_mul(std::mem::size_of::<T>())
+            .checked_mul(core::mem::size_of::<T>())
             .ok_or(VorbisError::OutOfMemory)?;
         self.charge(bytes)?;
         let mut vec = Vec::new();
@@ -45,7 +49,7 @@ impl SetupBudget {
 
     pub fn alloc_vec_with_capacity<T>(&mut self, cap: usize) -> Result<Vec<T>, VorbisError> {
         let bytes = cap
-            .checked_mul(std::mem::size_of::<T>())
+            .checked_mul(core::mem::size_of::<T>())
             .ok_or(VorbisError::OutOfMemory)?;
         self.charge(bytes)?;
         let mut vec = Vec::new();
@@ -173,7 +177,7 @@ fn vorbis_validate(data: &[u8]) -> bool {
 
 /// Vorbis I specification `bark(x)` critical-band rate function (section 6.2.2).
 fn bark(f: f64) -> f64 {
-    13.1 * (0.00074 * f).atan() + 2.24 * (0.000_000_018_5 * f * f).atan() + 0.0001 * f
+    13.1 * math::atan_f64(0.00074 * f) + 2.24 * math::atan_f64(0.000_000_018_5 * f * f) + 0.0001 * f
 }
 
 fn build_bark_map(
@@ -188,7 +192,7 @@ fn build_bark_map(
     let max_entry = i32::from(bark_map_size) - 1;
     let rate_over_2n = f64::from(rate) / (2.0 * n as f64);
     for (i, slot) in map[..n].iter_mut().enumerate() {
-        let foobar = (bark(i as f64 * rate_over_2n) * scale).floor() as i32;
+        let foobar = math::floor_f64(bark(i as f64 * rate_over_2n) * scale) as i32;
         *slot = foobar.clamp(0, max_entry);
     }
     map[n] = -1;
@@ -588,7 +592,7 @@ fn parse_comment_packet(
     for idx in 0..comment_list_length.max(0) as usize {
         if idx.trailing_zeros() >= 10 {
             let chunk = ((comment_list_length as usize) - idx).min(1024);
-            budget.charge(chunk * std::mem::size_of::<Vec<u8>>())?;
+            budget.charge(chunk * core::mem::size_of::<Vec<u8>>())?;
             comments
                 .try_reserve(chunk)
                 .map_err(|_| VorbisError::OutOfMemory)?;
@@ -626,7 +630,7 @@ fn parse_setup_packet(
 
     // codebooks
     let codebook_count = f.get_bits(8) as usize + 1;
-    budget.charge(codebook_count * std::mem::size_of::<Codebook>())?;
+    budget.charge(codebook_count * core::mem::size_of::<Codebook>())?;
     let mut codebooks = Vec::with_capacity(codebook_count);
     for _ in 0..codebook_count {
         codebooks.push(read_codebook(f, budget)?);
@@ -654,7 +658,7 @@ fn parse_setup_packet(
                 floors.push(Floor::Floor0(floor0));
             }
             1 => {
-                budget.charge(std::mem::size_of::<Floor1>())?;
+                budget.charge(core::mem::size_of::<Floor1>())?;
                 let floor1 = read_floor1(f, codebook_count as i32)?;
                 longest_floorlist = longest_floorlist.max(floor1.values as usize);
                 floors.push(Floor::Floor1(floor1));
@@ -820,29 +824,17 @@ pub(crate) fn start_packet_decoder(
     let mut io_state = crate::io::IoState::new_packet_mode();
 
     let ident = {
-        let mut io = Io {
-            state: &mut io_state,
-            data: ident_packet,
-            file: None,
-        };
+        let mut io = Io::new_memory(&mut io_state, ident_packet);
         parse_ident_fields(&mut io)?
     };
 
     io_state.reset_for_packet();
     let (vendor, comments) = {
-        let mut io = Io {
-            state: &mut io_state,
-            data: comment_packet,
-            file: None,
-        };
+        let mut io = Io::new_memory(&mut io_state, comment_packet);
         parse_comment_packet(&mut io, &mut budget)?
     };
 
     io_state.reset_for_packet();
-    let mut io = Io {
-        state: &mut io_state,
-        data: setup_packet,
-        file: None,
-    };
+    let mut io = Io::new_memory(&mut io_state, setup_packet);
     parse_setup_packet(&mut io, ident, vendor, comments, pi, &mut budget)
 }

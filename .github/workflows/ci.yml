@@ -20,6 +20,7 @@ jobs:
         with:
           toolchain: "1.100"
           components: rustfmt, clippy
+          targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Formatting
         run: cargo fmt --check
@@ -27,12 +28,18 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Clippy (all features)
         run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Check (no_std / thumbv7em-none-eabihf)
+        run: cargo check --no-default-features --target thumbv7em-none-eabihf
+      - name: Check (no_std / wasm32-unknown-unknown)
+        run: cargo check --no-default-features --target wasm32-unknown-unknown
       - name: Documentation
         run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Tests (debug / overflow-checked)
         run: cargo test
+      - name: Tests (no_std)
+        run: cargo test --no-default-features --lib
       - name: Tests (debug / all features)
         run: cargo test --all-features
       - name: Tests (release)
