@@ -6,9 +6,12 @@
 
 use crate::Pi;
 use crate::codebook::{bit_reverse, ilog};
+use crate::math;
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// `stb_vorbis`'s own `M_PI`: `3.14159265358979323846264f`.
-const PI: f32 = std::f32::consts::PI;
+const PI: f32 = core::f32::consts::PI;
 
 pub(crate) struct BlockTables {
     pub a: Vec<f32>,
@@ -29,20 +32,23 @@ impl BlockTables {
         let pi_over_n = |x: usize| x as f32 * PI / n as f32;
         let pi_over_2n = |x: usize| x as f32 * PI / n as f32 / 2.0;
         let cos_sin = |double: f64, float: f32| match pi {
-            Pi::Double => (double.cos() as f32, double.sin() as f32),
-            Pi::Float => (f64::from(float).cos() as f32, f64::from(float).sin() as f32),
-            Pi::FloatCpp => (float.cos(), float.sin()),
+            Pi::Double => (math::cos_f64(double) as f32, math::sin_f64(double) as f32),
+            Pi::Float => (
+                math::cos_f64(f64::from(float)) as f32,
+                math::sin_f64(f64::from(float)) as f32,
+            ),
+            Pi::FloatCpp => (math::cos_f32(float), math::sin_f32(float)),
         };
         let cos_sin_pi_over_n =
-            |x: usize| cos_sin(x as f64 * std::f64::consts::PI / n as f64, pi_over_n(x));
+            |x: usize| cos_sin(x as f64 * core::f64::consts::PI / n as f64, pi_over_n(x));
         let cos_sin_pi_over_2n = |x: usize| {
             cos_sin(
-                x as f64 * std::f64::consts::PI / n as f64 / 2.0,
+                x as f64 * core::f64::consts::PI / n as f64 / 2.0,
                 pi_over_2n(x),
             )
         };
         let pi_as_double = match pi {
-            Pi::Double => std::f64::consts::PI,
+            Pi::Double => core::f64::consts::PI,
             Pi::Float | Pi::FloatCpp => f64::from(PI),
         };
         // compute_twiddle_factors
@@ -67,8 +73,8 @@ impl BlockTables {
         // compute_window
         let mut window = vec![0.0f32; n2];
         for (i, w) in window.iter_mut().enumerate() {
-            let inner = ((i as f64 + 0.5) / n2 as f64 * 0.5 * pi_as_double).sin() as f32;
-            *w = (0.5 * pi_as_double * f64::from(square(inner))).sin() as f32;
+            let inner = math::sin_f64((i as f64 + 0.5) / n2 as f64 * 0.5 * pi_as_double) as f32;
+            *w = math::sin_f64(0.5 * pi_as_double * f64::from(square(inner))) as f32;
         }
         // compute_bitreverse
         let ld = ilog(n as i32) - 1;

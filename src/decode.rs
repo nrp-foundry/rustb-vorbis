@@ -7,9 +7,12 @@ use crate::codebook::{
     residue_decode,
 };
 use crate::io::{EOP, Io};
+use crate::math;
 use crate::mdct::inverse_mdct;
 use crate::setup::{Floor, Floor0, Floor1, Residue, Setup};
 use crate::tables::INVERSE_DB_TABLE;
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// Contiguous planar channel sample buffer (`channels` rows of `stride` floats).
 pub(crate) struct ChannelBuffers {
@@ -71,12 +74,12 @@ impl ChannelBuffers {
     }
 
     #[inline(always)]
-    pub fn iter(&self) -> std::slice::ChunksExact<'_, f32> {
+    pub fn iter(&self) -> core::slice::ChunksExact<'_, f32> {
         self.data.chunks_exact(self.stride)
     }
 
     #[inline(always)]
-    pub fn iter_mut(&mut self) -> std::slice::ChunksExactMut<'_, f32> {
+    pub fn iter_mut(&mut self) -> core::slice::ChunksExactMut<'_, f32> {
         self.data.chunks_exact_mut(self.stride)
     }
 }
@@ -236,19 +239,19 @@ fn do_floor0(g: &Floor0, blockflag: usize, n2: usize, target: &mut [f32], lsp: &
     let m = usize::from(g.order);
     let mut cos_lsp = [0.0f32; 256];
     for (dst, &angle) in cos_lsp[..m].iter_mut().zip(lsp) {
-        *dst = 2.0 * angle.cos();
+        *dst = 2.0 * math::cos_f32(angle);
     }
     let map = &g.bark_maps[blockflag];
     let ln = f32::from(g.bark_map_size);
     let ampd_b = f32::from(g.amplitude_offset);
-    let pi_over_ln = std::f32::consts::PI / ln;
+    let pi_over_ln = core::f32::consts::PI / ln;
     let even_pairs = m & !1;
     let is_odd = (m & 1) != 0;
 
     let mut i = 0usize;
     while i < n2 {
         let k = map[i];
-        let w = (pi_over_ln * k as f32).cos().clamp(-1.0, 1.0);
+        let w = math::cos_f32(pi_over_ln * k as f32).clamp(-1.0, 1.0);
         let twow = 2.0 * w;
         let mut p = 0.5f32;
         let mut q = 0.5f32;
@@ -266,9 +269,9 @@ fn do_floor0(g: &Floor0, blockflag: usize, n2: usize, target: &mut [f32], lsp: &
             q = q * q * (2.0 + twow).max(0.0);
             p = p * p * (2.0 - twow).max(0.0);
         }
-        let denom = (p + q).sqrt();
+        let denom = math::sqrt_f32(p + q);
         let linear_floor_value = if denom > 0.0 {
-            ((amp / denom - ampd_b) * 0.115_129_25_f32).exp()
+            math::exp_f32((amp / denom - ampd_b) * 0.115_129_25_f32)
         } else {
             0.0
         };

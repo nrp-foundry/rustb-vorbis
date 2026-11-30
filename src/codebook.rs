@@ -3,7 +3,10 @@
 use crate::VorbisError;
 use crate::decode::ChannelBuffers;
 use crate::io::{EOP, Io};
+use crate::math;
 use crate::setup::SetupBudget;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 /// `stb_vorbis`'s `STB_VORBIS_FAST_HUFFMAN_LENGTH`: codes up to this many bits are found with one
 /// table look-up.
@@ -309,16 +312,18 @@ fn lookup1_values(entries: i32, dim: i32) -> i32 {
     if dim >= 31 {
         return 1;
     }
-    let mut r = f64::from(f64::from(entries as f32).ln() as f32 / dim as f32)
-        .exp()
-        .floor() as i32;
-    if f64::from(r as f32 + 1.0).powf(f64::from(dim)).floor() <= f64::from(entries) {
+    let mut r = math::floor_f64(math::exp_f64(f64::from(
+        math::ln_f64(f64::from(entries as f32)) as f32 / dim as f32,
+    ))) as i32;
+    if math::floor_f64(math::powf_f64(f64::from(r as f32 + 1.0), f64::from(dim)))
+        <= f64::from(entries)
+    {
         r += 1;
     }
-    if f64::from(r as f32 + 1.0).powf(f64::from(dim)) <= f64::from(entries) {
+    if math::powf_f64(f64::from(r as f32 + 1.0), f64::from(dim)) <= f64::from(entries) {
         return -1;
     }
-    if f64::from(r as f32).powf(f64::from(dim)).floor() > f64::from(entries) {
+    if math::floor_f64(math::powf_f64(f64::from(r as f32), f64::from(dim))) > f64::from(entries) {
         return -1;
     }
     r
@@ -460,7 +465,7 @@ pub(crate) fn read_codebook(f: &mut Io, budget: &mut SetupBudget) -> Result<Code
             }
             if idx.trailing_zeros() >= 12 {
                 let chunk = (lookup_values - idx).min(4096);
-                budget.charge(chunk * std::mem::size_of::<u16>())?;
+                budget.charge(chunk * core::mem::size_of::<u16>())?;
                 mults
                     .try_reserve(chunk)
                     .map_err(|_| VorbisError::OutOfMemory)?;

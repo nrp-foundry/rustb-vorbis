@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+- **`#![no_std]` decoding.** With default features off, the crate builds for bare-metal and
+  WebAssembly targets, using pure-Rust maths (under 1 ULP) in place of `std` while keeping
+  `Vorbis::open`, seeking, `decode_memory`, `VorbisPush` and `VorbisPacketDecoder`. The `ogg`
+  feature now works without `std` too. Added the `packet_decode` example. Output with the
+  default `std` feature is unchanged. Now uses ogg_nrp 0.3.
+
+- **`#![no_std]` targets checked in CI, and fuzzing.** CI now builds with default features
+  off for `thumbv7em-none-eabihf` and `wasm32-unknown-unknown`. Added `cargo fuzz` targets
+  (`fuzz/`) and a `fuzz_smoke` test, and docs.rs now builds with every feature.
+
+- The repository moved to <https://github.com/nrp-foundry/rustb-vorbis>.
+
 ## 0.2.0
 
 - **Container-agnostic packet decoder, `ogg_nrp` bridge and Floor 0.** Added

@@ -5,6 +5,7 @@ use rustb_vorbis::{
     Pi, PushFrame, Vorbis, VorbisError, VorbisInfo, VorbisPacketDecoder, VorbisPush, decode_memory,
 };
 use std::collections::HashSet;
+#[cfg(feature = "std")]
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 fn sound(name: &str) -> Vec<u8> {
@@ -497,17 +498,20 @@ fn multiplexed_ogg_stream_skips_other_serial_pages_seamlessly() {
     assert_eq!(total, 64);
 }
 
+#[cfg(feature = "std")]
 struct MockReader {
     pos: u64,
     end: u64,
 }
 
+#[cfg(feature = "std")]
 impl Read for MockReader {
     fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
         Ok(0)
     }
 }
 
+#[cfg(feature = "std")]
 impl Seek for MockReader {
     fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
         match style {
@@ -524,6 +528,7 @@ impl Seek for MockReader {
     }
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn open_file_rejects_start_past_end_and_files_2gb_or_larger() {
     // start (500) > end (100)
@@ -544,6 +549,7 @@ fn open_file_rejects_start_past_end_and_files_2gb_or_larger() {
     );
 }
 
+#[cfg(feature = "std")]
 #[test]
 fn open_file_section_bounded_never_reads_past_section_length() {
     let (ident, comment, setup, packets) = rustb_vorbis::__doctest_tiny_packets();

@@ -1,8 +1,13 @@
 //! The byte stream, Ogg pages and packets, and the bit reader (`stb_vorbis`'s `get8` .. `prep_huffman`).
 
 use crate::VorbisError;
+#[cfg(feature = "std")]
+use alloc::boxed::Box;
+#[cfg(feature = "std")]
+use alloc::vec::Vec;
+use core::ops::{Deref, DerefMut};
+#[cfg(feature = "std")]
 use std::io::{Read, Seek, SeekFrom};
-use std::ops::{Deref, DerefMut};
 
 /// "No more bits in this packet" (`stb_vorbis`'s `EOP` and `INVALID_BITS`).
 pub(crate) const EOP: i32 = -1;
@@ -19,12 +24,15 @@ pub(crate) struct ProbedPage {
 
 /// What a decoder reads a file on disk through: anything that can be read and searched, and
 /// (so that a decoder stays something a thread can be handed) sent and shared.
+#[cfg(feature = "std")]
 pub(crate) trait Stream: Read + Seek + Send + Sync {}
 
+#[cfg(feature = "std")]
 impl<T: Read + Seek + Send + Sync> Stream for T {}
 
 /// A file read as it is needed: `stb_vorbis`'s `FILE *f`, with C's `fgetc`, `fread`, `fseek`
 /// and `ftell` over it.
+#[cfg(feature = "std")]
 pub(crate) struct FileIo<'a> {
     file: Box<dyn Stream + 'a>,
     /// Where the Vorbis data starts in the file (`f_start`).
@@ -44,8 +52,10 @@ pub(crate) struct FileIo<'a> {
 }
 
 /// How much of a file is read at a time.
+#[cfg(feature = "std")]
 const FILE_BUFFER: usize = 16 * 1024;
 
+#[cfg(feature = "std")]
 impl<'a> FileIo<'a> {
     pub fn new(
         file: Box<dyn Stream + 'a>,
@@ -281,14 +291,31 @@ impl IoState {
     }
 }
 
-/// Active view combining [`IoState`] with the in-memory slice or [`FileIo`] stream.
+/// Active view combining [`IoState`] with the in-memory slice or `FileIo` stream.
 pub(crate) struct Io<'s, 'f> {
     pub state: &'s mut IoState,
     /// The whole file, in push mode the bytes handed over this time, or in packet mode the
     /// raw Vorbis packet. Empty when the file is read from disk (`file`).
     pub data: &'s [u8],
     /// The file, when it is read from disk as it is needed.
+    #[cfg(feature = "std")]
     pub file: Option<&'s mut FileIo<'f>>,
+    #[cfg(not(feature = "std"))]
+    pub _marker: core::marker::PhantomData<&'f ()>,
+}
+
+impl<'s> Io<'s, '_> {
+    #[inline(always)]
+    pub fn new_memory(state: &'s mut IoState, data: &'s [u8]) -> Self {
+        Self {
+            state,
+            data,
+            #[cfg(feature = "std")]
+            file: None,
+            #[cfg(not(feature = "std"))]
+            _marker: core::marker::PhantomData,
+        }
+    }
 }
 
 impl Deref for Io<'_, '_> {
@@ -315,10 +342,11 @@ impl Io<'_, '_> {
     }
 
     pub fn stream_len(&self) -> u32 {
-        match &self.file {
-            Some(file) => file.stream_len,
-            None => self.data.len() as u32,
+        #[cfg(feature = "std")]
+        if let Some(file) = &self.file {
+            return file.stream_len;
         }
+        self.data.len() as u32
     }
 
     /// Whether the current packet has no unread bytes left.
@@ -345,6 +373,7 @@ impl Io<'_, '_> {
     /// The end of the bytes in memory: the end of the file, or a file on disk to read from.
     #[inline(never)]
     fn get8_slow(&mut self) -> u8 {
+        #[cfg(feature = "std")]
         if let Some(byte) = self.file.as_mut().and_then(|file| file.get8()) {
             return byte;
         }
@@ -364,6 +393,7 @@ impl Io<'_, '_> {
     /// aren't that many. From memory a failure reads nothing; from a file on disk it reads
     /// what there is, as C's `fread` does.
     pub fn getn(&mut self, out: &mut [u8]) -> bool {
+        #[cfg(feature = "std")]
         if let Some(file) = self.file.as_mut() {
             if file.getn(out) {
                 return true;
@@ -387,6 +417,7 @@ impl Io<'_, '_> {
     }
 
     pub fn skip(&mut self, n: i64) {
+        #[cfg(feature = "std")]
         if let Some(file) = self.file.as_mut() {
             file.skip(n);
             if let Some(end) = file.end_pos() {
@@ -409,6 +440,7 @@ impl Io<'_, '_> {
         self.state.eof = false;
         self.state.eos = false;
         self.state.page_flag = 0;
+        #[cfg(feature = "std")]
         if let Some(file) = self.file.as_mut() {
             if file.bounded && loc >= file.stream_len {
                 file.pos = u64::from(file.start) + u64::from(file.stream_len);
@@ -441,6 +473,7 @@ impl Io<'_, '_> {
         if self.state.push_mode || self.state.packet_mode {
             return 0;
         }
+        #[cfg(feature = "std")]
         if let Some(file) = &self.file {
             return file.pos.wrapping_sub(u64::from(file.start)) as u32;
         }
@@ -887,6 +920,7 @@ impl Io<'_, '_> {
                         return;
                     }
                 } else if usize::from(self.state.bytes_in_seg) >= count {
+                    #[cfg(feature = "std")]
                     let bytes = match &self.file {
                         None => self
                             .data
@@ -894,6 +928,11 @@ impl Io<'_, '_> {
                             .and_then(|rest| rest.get(..count)),
                         Some(file) => file.buffered().get(..count),
                     };
+                    #[cfg(not(feature = "std"))]
+                    let bytes = self
+                        .data
+                        .get(self.state.pos..)
+                        .and_then(|rest| rest.get(..count));
                     if let Some(bytes) = bytes {
                         let (mut acc, mut valid_bits) = (self.state.acc, self.state.valid_bits);
                         for &byte in bytes {
@@ -903,9 +942,14 @@ impl Io<'_, '_> {
                         (self.state.acc, self.state.valid_bits) = (acc, valid_bits);
                         self.state.bytes_in_seg -= count as u8;
                         self.state.packet_bytes += count as i32;
+                        #[cfg(feature = "std")]
                         match self.file.as_mut() {
                             None => self.state.pos += count,
                             Some(file) => file.pos += count as u64,
+                        }
+                        #[cfg(not(feature = "std"))]
+                        {
+                            self.state.pos += count;
                         }
                         return;
                     }

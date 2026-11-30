@@ -12,10 +12,14 @@ Rust, with nothing else to install.
 - **Bit-identical output.** The port follows stb_vorbis function by function and keeps its
   floating-point operations in the same order, so the samples you get are the same ones the C
   library produces, both as floats and as 16-bit integers.
-- **No mandatory dependencies.** By default the crate uses only the Rust standard library. An
-  optional `ogg` feature adds [`ogg_nrp`](https://crates.io/crates/ogg_nrp) helpers
-  (`VorbisHeaderUnpacker` and `VorbisPacketDecoder::decode_ogg_packet`) for multiplexed `.ogv`
-  audio/video playback alongside `theora_nrp`.
+- **Full `#![no_std]` + `alloc` support and no mandatory dependencies.** With default features
+  (`std`) the crate uses only the Rust standard library. With `default-features = false` it
+  builds for bare-metal (`thumbv7em-none-eabihf`), `wasm32-unknown-unknown`, and embedded targets
+  using pure-Rust IEEE-754 `< 1` ULP math while keeping `Vorbis::open` (including seeking),
+  `decode_memory`, `VorbisPush`, `VorbisPacketDecoder`, and `core::error::Error` fully available.
+  An optional `ogg` feature (also `no_std`-compatible!) adds [`ogg_nrp`](https://crates.io/crates/ogg_nrp)
+  helpers (`VorbisHeaderUnpacker` and `VorbisPacketDecoder::decode_ogg_packet`) for multiplexed
+  `.ogv` audio/video playback alongside `theora_nrp`.
 - **No `unsafe` code.** The crate is built with `#![forbid(unsafe_code)]`, so a damaged or
   hostile file cannot make it read or write outside its buffers.
 - **All of stb_vorbis's interfaces, plus raw packet & Floor 0 decoding.** Decode a file held in
@@ -29,6 +33,7 @@ Rust, with nothing else to install.
 ## Contents
 
 - [Getting started](#getting-started)
+- [`#![no_std]` and feature flags](#no_std-and-feature-flags)
 - [Is this the right decoder for you?](#is-this-the-right-decoder-for-you)
 - [API overview](#api-overview)
 - [Matching a particular build of stb_vorbis](#matching-a-particular-build-of-stb_vorbis)
@@ -45,7 +50,7 @@ with `cargo add rustb-vorbis`, or put it in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rustb-vorbis = "0.2"
+rustb-vorbis = "0.3"
 ```
 
 The API documentation is on [docs.rs](https://docs.rs/rustb-vorbis).
@@ -153,7 +158,50 @@ loop {
 ```
 
 If you jump to another place in the stream, or lose some data, call `vorbis.flush()`. The
-decoder then finds the next page it can decode from by itself.
+stream decoder then finds the next page it can decode from by itself.
+
+### Decoding demuxed Vorbis packets (`VorbisPacketDecoder` & `ogg`)
+
+When Vorbis audio lives inside a multiplexed container (such as `.ogv` audio/video, WebM/Matroska,
+or a custom game archive), use `VorbisPacketDecoder` directly on raw header and audio packets — or
+pair it with `VorbisHeaderUnpacker` when the `ogg` feature is enabled:
+
+```rust
+use rustb_vorbis::VorbisPacketDecoder;
+
+let (ident, comment, setup, packets) = rustb_vorbis::__doctest_tiny_packets();
+let mut decoder = VorbisPacketDecoder::from_headers(&ident, &comment, &setup)?;
+for packet in &packets {
+    let frame = decoder.decode_packet(packet)?;
+    if frame.samples() > 0 {
+        let ch0: &[f32] = &frame[0];
+        let _ = ch0;
+    }
+}
+```
+
+See [`examples/packet_decode.rs`](examples/packet_decode.rs) (`cargo run --example packet_decode --features ogg -- [file.ogg]`)
+for a complete `ogg_nrp::OggDemuxer` + `VorbisHeaderUnpacker` walkthrough.
+
+## `#![no_std]` and feature flags
+
+| Feature | Default | Description |
+| --- | --- | --- |
+| `std` | Yes | Enables filesystem and `std::io::{Read, Seek}` APIs (`open_filename*`, `open_file*`, `decode_filename*`) and delegates math to `std` intrinsics for 100% bit-identical `stb_vorbis` output. |
+| `ogg` | No | Enables [`ogg_nrp`](https://crates.io/crates/ogg_nrp) packet integration (`VorbisHeaderUnpacker`, `VorbisPacketDecoder::decode_ogg_packet*`). Works in both `std` and `#![no_std]` + `alloc`. |
+
+For `#![no_std]` + `alloc` environments (including 32-bit ARM Cortex-M and `wasm32-unknown-unknown`):
+
+```toml
+[dependencies]
+rustb-vorbis = { version = "0.3", default-features = false }
+# Or with ogg_nrp packet demuxing in no_std:
+# rustb-vorbis = { version = "0.3", default-features = false, features = ["ogg"] }
+```
+
+In `no_std` mode, `Vorbis::open*` (including `seek`, `seek_frame`, and `stream_length_in_samples`),
+`decode_memory*`, `VorbisPush`, `VorbisPacketDecoder`, and `core::error::Error` on `VorbisError`
+remain 100% available.
 
 ## Is this the right decoder for you?
 
